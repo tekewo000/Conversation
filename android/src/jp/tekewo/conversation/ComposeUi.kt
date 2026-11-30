@@ -13,6 +13,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -57,9 +58,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.paneTitle
@@ -168,6 +171,7 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
         @JvmField var secure = false
         @JvmField var dismissOnClickOutside = true
         @JvmField var confirmLabel = ""
+        @JvmField var destructiveConfirm = false
         @JvmField var confirm: Runnable? = null
         @JvmField var onDismiss: Runnable? = null
         @JvmField val rows = mutableListOf<Row>()
@@ -205,7 +209,7 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
             LaunchedEffect(Unit) {
                 snapshotFlow { initiativeAvailable }.collect { onInitiativeAvailabilityChanged?.accept(it) }
             }
-            MaterialTheme(colorScheme = conversationColors) { Content() }
+            MaterialTheme(colorScheme = conversationColors, typography = conversationTypography) { Content() }
         }
     }
 
@@ -325,10 +329,16 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                 ChatHeader()
-                if (failure.isNotEmpty()) Text(failure, Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                    color = MaterialTheme.colorScheme.error)
+                if (failure.isNotEmpty()) {
+                    Surface(Modifier.widthIn(max = 680.dp).fillMaxWidth().align(Alignment.CenterHorizontally)
+                        .padding(horizontal = 20.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                        color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(12.dp)) {
+                        Text(failure, Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
                 BoxWithConstraints(Modifier.weight(1f).widthIn(max = 680.dp).fillMaxWidth().align(Alignment.CenterHorizontally)) {
-                    val messageWidth = (maxWidth - 40.dp).coerceAtLeast(0.dp) * 0.8f
+                    val messageWidth = (maxWidth - 40.dp).coerceAtLeast(0.dp)
                     val latest = first + messages.size >= total
                     val latestAssistant = if (latest) messages.lastOrNull { it.role == "assistant" }?.id else null
                     val pending = latest && (replying || streaming.isNotEmpty())
@@ -345,7 +355,9 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                             }) { Text("新しい会話へ") }
                         }
                         items(visible, key = { it.key }) { message ->
-                            MessageText(message.text, message.role == "user", messageWidth,
+                            val user = message.role == "user"
+                            val bubbleWidth = if (user) messageWidth * 0.8f else (messageWidth - 52.dp).coerceAtLeast(0.dp)
+                            MessageText(message.text, user, bubbleWidth,
                                 emotion = if (message.id == latestAssistant) currentEmotion else "",
                                 typing = message.id == -1L && message.text.isEmpty(), annotation = message.annotation)
                         }
@@ -374,21 +386,20 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                         .clickable(role = Role.Button) { profileAction.run() }
                         .semantics { contentDescription = "会話相手のプロフィールを開く" })
                     .padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (personIcon != null && personName.isNotBlank()) {
-                        PersonPortrait(Modifier.size(28.dp))
+                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (personName.isNotBlank()) {
+                        PersonPortrait(Modifier.size(36.dp))
                     }
                     Text(personName.ifBlank { "会話" }, Modifier.semantics { heading() },
-                        color = colors.onSurface, style = MaterialTheme.typography.titleMedium,
+                        color = colors.onSurface, style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                SmallFloatingActionButton(
+                FilledTonalIconButton(
                     onClick = { keyboard?.hide(); focus.clearFocus(); attachmentMenu = false; onMenu.run() },
                     modifier = Modifier.align(Alignment.TopEnd).size(48.dp).focusRequester(menuFocus),
-                    shape = CircleShape,
-                    containerColor = colors.surfaceVariant,
-                    contentColor = colors.onSurfaceVariant,
-                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 2.dp),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = colors.surfaceContainerHigh, contentColor = colors.onSurface),
                 ) {
                     Icon(ConversationIcons.Menu, contentDescription = "メニュー")
                 }
@@ -418,6 +429,7 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
         val fieldInteractions = remember { MutableInteractionSource() }
         val focused by fieldInteractions.collectIsFocusedAsState()
         val canSend = enabled && !sending && (hasDraft || attachments.isNotBlank())
+        val composerShape = RoundedCornerShape(28.dp)
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             if (attachments.isNotBlank()) {
                 Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().heightIn(max = 180.dp)
@@ -438,8 +450,11 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                     TextButton(onClick = { generateImages = false }) { Text("解除") }
                 }
             }
-            Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+            Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                .background(colors.surfaceContainer, composerShape)
+                .border(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outline, composerShape)
+                .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
                 IconButton(
                     onClick = { keyboard?.hide(); focus.clearFocus(); attachmentMenu = true; onAttach?.run() },
                     enabled = enabled && !sending, modifier = Modifier.size(48.dp).focusRequester(attachmentFocus),
@@ -449,24 +464,25 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                 BasicTextField(state = draftField, enabled = enabled, interactionSource = fieldInteractions,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         .focusRequester(draftFocus)
-                        .semantics { contentDescription = "メッセージ入力" }.padding(horizontal = 4.dp, vertical = 12.dp),
+                        .semantics { contentDescription = "メッセージ入力" }.padding(horizontal = 4.dp, vertical = 11.dp),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                     cursorBrush = SolidColor(colors.primary), lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
                     decorator = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             val empty by remember { derivedStateOf(structuralEqualityPolicy()) { draftField.text.isEmpty() } }
                             if (empty) Text("メッセージ", Modifier.clearAndSetSemantics { },
-                                color = if (focused) colors.onSurface else colors.onSurfaceVariant,
+                                color = colors.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyLarge,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             inner()
                         }
                     })
-                Box(Modifier.size(48.dp).clip(CircleShape)
-                    .clickable(enabled = canSend, role = Role.Button, onClick = { onSend.run() }),
-                    contentAlignment = Alignment.Center) {
-                    Icon(ConversationIcons.Send, contentDescription = "送信",
-                        tint = if (canSend) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f))
+                FilledIconButton(onClick = { onSend.run() }, enabled = canSend, modifier = Modifier.size(48.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = colors.primary, contentColor = colors.onPrimary,
+                        disabledContainerColor = colors.surfaceContainerHighest,
+                        disabledContentColor = colors.onSurfaceVariant.copy(alpha = 0.6f))) {
+                    Icon(ConversationIcons.Send, contentDescription = "送信")
                 }
             }
         }
@@ -519,14 +535,14 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
         Box(Modifier.fillMaxWidth(), contentAlignment = if (user) Alignment.TopEnd else Alignment.TopStart) {
             Row {
                 if (!user) {
-                    Column(Modifier.width(56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.width(52.dp), horizontalAlignment = Alignment.Start) {
                         PersonPortrait(Modifier.size(48.dp).clip(CircleShape)
                             .clickable(enabled = onIcon != null, role = Role.Button) { onIcon?.run() }
                             .semantics { contentDescription = "${personName.ifBlank { "会話相手" }}のプロフィールを見る" }
                             .padding(6.dp))
                         if (emotion.isNotBlank()) {
-                            Text(emotion, Modifier.fillMaxWidth().padding(start = 2.dp, end = 2.dp, top = 2.dp),
-                                color = MaterialTheme.colorScheme.primary,
+                            Text(emotion, Modifier.width(48.dp).padding(start = 2.dp, end = 2.dp, top = 2.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
                                 textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis)
                         }
@@ -545,7 +561,9 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
     @Composable private fun TypingIndicator() {
         val transition = rememberInfiniteTransition(label = "typing")
         val pulse = List(3) { index ->
-            transition.animateFloat(0.3f, 1f, infiniteRepeatable(tween(450, delayMillis = index * 150), RepeatMode.Reverse), label = "dot-$index")
+            transition.animateFloat(0.7f, 1f,
+                infiniteRepeatable(tween(450, delayMillis = index * 150, easing = LinearEasing), RepeatMode.Reverse),
+                label = "dot-$index")
         }
         Canvas(Modifier.size(36.dp, 20.dp).semantics { contentDescription = "返答を入力中" }) {
             pulse.forEachIndexed { index, alpha ->
@@ -609,54 +627,65 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                 WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).imePadding(),
                 contentAlignment = if (value.sheet) Alignment.BottomCenter else Alignment.Center) {
                 // Keep the platform modal window, but allocate only the sheet's height.
-                Box(Modifier.matchParentSize().clickable(enabled = value.dismissOnClickOutside,
-                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                    indication = null, onClick = ::dismiss))
+                if (value.dismissOnClickOutside) {
+                    Box(Modifier.matchParentSize().semantics { contentDescription = "ダイアログを閉じる" }
+                        .clickable(interactionSource = remember { MutableInteractionSource() },
+                            indication = null, role = Role.Button, onClick = ::dismiss))
+                }
                 PanelSurface(value)
 
             }
         }
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
+    @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
     @Composable private fun PanelSurface(value: Panel, modifier: Modifier = Modifier, closeFocus: FocusRequester? = null) {
         val maxHeight = LocalConfiguration.current.screenHeightDp.dp * 0.85f
         val colors = MaterialTheme.colorScheme
-        Surface(modifier.fillMaxWidth(if (value.sheet) 1f else 0.88f).heightIn(max = maxHeight)
+        Surface(modifier.widthIn(max = 560.dp).fillMaxWidth(if (value.sheet) 1f else 0.9f).heightIn(max = maxHeight)
             .pointerInput(Unit) { detectTapGestures { } },
             shape = if (value.sheet) RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
                     else RoundedCornerShape(28.dp), color = colors.surface) {
         Column(Modifier.then(if (value.sheet) Modifier.navigationBarsPadding() else Modifier)
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 20.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(value.title, fontSize = 21.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp,
+                Text(value.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f).padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
                         .semantics { heading() })
                 if (value.sheet) IconButton(onClick = ::dismiss, modifier = Modifier.size(48.dp)
                     .then(if (closeFocus == null) Modifier else Modifier
                         .focusProperties { canFocus = true }.focusRequester(closeFocus))) {
-                    Icon(ConversationIcons.menu(6), contentDescription = "閉じる", tint = colors.primary,
+                    Icon(ConversationIcons.menu(6), contentDescription = "閉じる", tint = colors.onSurfaceVariant,
                         modifier = Modifier.size(20.dp))
                 }
             }
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 PanelBody(value)
             }
-            if (!value.sheet || value.confirmLabel.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+            if (!value.sheet || value.confirmLabel.isNotEmpty()) FlowRow(Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                 TextButton(onClick = ::dismiss) {
-                    Text(if (value.confirmLabel.isEmpty()) "閉じる" else "キャンセル", fontSize = 14.sp, letterSpacing = 0.sp)
+                    Text(if (value.confirmLabel.isEmpty()) "閉じる" else "キャンセル")
                 }
                 if (value.confirmLabel.isNotEmpty()) Button(onClick = { value.confirm?.run() },
-                    modifier = Modifier.padding(start = 4.dp)) {
-                    Text(value.confirmLabel, fontSize = 14.sp)
+                    colors = if (value.destructiveConfirm) ButtonDefaults.buttonColors(
+                        containerColor = colors.error, contentColor = colors.onError) else ButtonDefaults.buttonColors()) {
+                    Text(value.confirmLabel)
                 }
             }
         }
     }
     }
     @Composable private fun PanelBody(value: Panel) {
+        val rowStyle = MaterialTheme.typography.bodyLarge.let { body ->
+            if (!value.sheet) body else {
+                val size = maxOf(18, textSize - 2)
+                body.copy(fontSize = size.sp, lineHeight = (size * 1.5f).sp)
+            }
+        }
         if (value.loading) {
-            LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 12.dp))
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                .semantics { contentDescription = "読み込み中" })
         }
         if (value.message.isNotEmpty()) SelectionContainer {
             Text(value.message, Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 20.dp),
@@ -678,16 +707,16 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                     modifier = Modifier.padding(start = 12.dp, top = 24.dp, bottom = 8.dp).semantics { heading() })
             }
             Row(Modifier.fillMaxWidth().semantics {
-                    if (value.choices) { role = Role.RadioButton; selected = row.checked }
-                }.clickable {
+                    if (value.choices) selected = row.checked
+                }.clickable(enabled = row.enabled, role = if (value.choices) Role.RadioButton else Role.Button) {
                     if (row.dismiss) hide()
                     row.action.run()
                 }.heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (value.sheet && row.icon >= 0) {
                     Icon(ConversationIcons.menu(row.icon), contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-                    Spacer(Modifier.width(20.dp))
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(12.dp))
                 }
                 if (value.choices) {
                     RadioButton(selected = row.checked, onClick = null)
@@ -696,8 +725,8 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                 Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                     Text(row.label + (if (row.checked && !value.choices) "  ✓" else ""),
                         color = if (row.destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                        fontSize = if (!value.sheet) 16.sp else maxOf(18, textSize - 2).sp, letterSpacing = 0.sp)
-                    if (row.description.isNotEmpty()) Text(row.description, fontSize = 13.sp, lineHeight = 20.sp,
+                        style = rowStyle)
+                    if (row.description.isNotEmpty()) Text(row.description, style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
                 }
             }
@@ -712,24 +741,36 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                     modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 4.dp))
                 val interactions = remember { MutableInteractionSource() }
                 val focused by interactions.collectIsFocusedAsState()
+                val errorMessage = field.error
+                val borderColor = when {
+                    errorMessage.isNotEmpty() -> colors.error
+                    focused -> colors.primary
+                    else -> colors.outline
+                }
+                val shape = RoundedCornerShape(14.dp)
                 BasicTextField(field.value, onValueChange = { field.value = it; field.error = "" },
                     singleLine = !field.multiline, maxLines = if (field.multiline) 8 else 1, interactionSource = interactions,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
-                        .background(colors.background, RoundedCornerShape(16.dp))
-                        .border(1.dp, if (focused) colors.primary else colors.outline, RoundedCornerShape(16.dp))
-                        .heightIn(min = if (field.multiline) 92.dp else 52.dp).semantics { contentDescription = field.label }
+                        .background(colors.background, shape)
+                        .border(if (focused) 2.dp else 1.dp, borderColor, shape)
+                        .heightIn(min = if (field.multiline) 92.dp else 52.dp).semantics {
+                            contentDescription = field.label
+                            if (errorMessage.isNotEmpty()) error(errorMessage)
+                        }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
-                    textStyle = TextStyle(color = colors.onSurface, fontSize = 16.sp),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                     cursorBrush = SolidColor(colors.primary),
                     decorationBox = { inner -> Box(contentAlignment = Alignment.CenterStart) {
-                        if (field.value.isEmpty()) Text(if (field.secret) "入力してください" else field.label, color = colors.onSurfaceVariant, fontSize = 16.sp,
-                            letterSpacing = 0.sp)
+                        if (field.value.isEmpty() && field.secret) Text("入力してください",
+                            Modifier.clearAndSetSemantics { }, color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyLarge)
                         inner()
                     } },
                     visualTransformation = if (field.secret) PasswordVisualTransformation() else VisualTransformation.None,
                     keyboardOptions = KeyboardOptions(keyboardType = if (field.secret) KeyboardType.Password else KeyboardType.Text))
-                if (field.error.isNotEmpty()) Text(field.error, color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(horizontal = 8.dp), fontSize = 14.sp)
+                if (errorMessage.isNotEmpty()) Text(errorMessage, color = colors.error,
+                    modifier = Modifier.padding(horizontal = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium)
             }
         }
     }

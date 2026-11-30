@@ -10,10 +10,10 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 
 internal object ConversationIcons {
-    val Back = strokeVector("ConversationBack", 1.8f) {
+    val Back = strokeVector("ConversationBack", 1.8f, autoMirror = true) {
         moveTo(14f, 5f); lineTo(7f, 12f); lineTo(14f, 19f)
     }
-    val Chevron = strokeVector("ConversationChevron", 1.65f) {
+    val Chevron = strokeVector("ConversationChevron", 1.8f, autoMirror = true) {
         moveTo(9f, 6f); lineTo(15f, 12f); lineTo(9f, 18f)
     }
     val Check = strokeVector("ConversationCheck", 1.8f) {
@@ -97,8 +97,8 @@ internal object ConversationIcons {
 
     fun menu(kind: Int): ImageVector = menuIcons.getOrElse(kind) { menuIcons[6] }
 
-    private fun strokeVector(name: String, width: Float, draw: PathBuilder.() -> Unit): ImageVector =
-        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
+    private fun strokeVector(name: String, width: Float, autoMirror: Boolean = false, draw: PathBuilder.() -> Unit): ImageVector =
+        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = autoMirror).apply {
             path(fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = width,
                 strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round, pathBuilder = draw)
         }.build()

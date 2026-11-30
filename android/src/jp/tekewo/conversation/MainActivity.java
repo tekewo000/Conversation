@@ -1305,6 +1305,7 @@ public final class MainActivity extends ComponentActivity {
             confirm.message = "この端末の人物・会話・記憶・下書きを削除します。元には戻せません。\nGitHub上のバックアップと、書き出したZIPは残ります。";
             confirm.dismissOnClickOutside = false;
             confirm.confirmLabel = "人物を削除";
+            confirm.destructiveConfirm = true;
             confirm.confirm = () -> { compose.hide(); deletePerson(person); };
             compose.show(confirm);
         }, 5));

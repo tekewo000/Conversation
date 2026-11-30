@@ -3,7 +3,6 @@ package jp.tekewo.conversation
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -40,12 +39,14 @@ import com.mikepenz.markdown.model.rememberMarkdownState
 import kotlin.math.roundToInt
 
 private val pageBackground = conversationColors.background
-private val pageSurface = conversationColors.surface
+private val pageSurface = conversationColors.surfaceContainerLow
 private val pageInk = conversationColors.onSurface
 private val pageMuted = conversationColors.onSurfaceVariant
 private val pageRule = conversationColors.outlineVariant
 private val pageAccent = conversationColors.primary
-private val pageShape = RoundedCornerShape(16.dp)
+private val pageRadius = 16.dp
+private val pageShape = RoundedCornerShape(pageRadius)
+private val rowIconShape = RoundedCornerShape(10.dp)
 
 @Composable
 internal fun ManagementPage(
@@ -71,14 +72,14 @@ internal fun ManagementPage(
                 Text(if (episode) "体験" else panel.title, Modifier.weight(1f).semantics { heading() },
                     style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             }
-            HorizontalDivider(color = pageRule)
             key(panel.key) {
                 Column(Modifier.weight(1f).widthIn(max = 640.dp).fillMaxWidth()
                     .verticalScroll(panel.scroll).padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 32.dp)) {
                     if (episode) Text(panel.title, Modifier.padding(bottom = 12.dp).semantics { heading() },
                         style = MaterialTheme.typography.headlineSmall)
-                     if (panel.subtitle.isNotEmpty()) PageIdentity(panel.subtitle, portrait, panel.key == "management" || panel.key == "profile")
-                    if (panel.loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 16.dp))
+                    if (panel.subtitle.isNotEmpty()) PageIdentity(panel.subtitle, portrait, panel.key == "management" || panel.key == "profile")
+                    if (panel.loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 16.dp)
+                        .semantics { contentDescription = "読み込み中" })
                     if (panel.message.isNotEmpty()) SelectionContainer {
                         Text(panel.message, Modifier.padding(bottom = 20.dp), color = pageMuted,
                             style = MaterialTheme.typography.bodyLarge)
@@ -107,10 +108,10 @@ internal fun ManagementPage(
 @Composable
 private fun PageIdentity(name: String, portrait: Bitmap?, prominent: Boolean) {
     Row(Modifier.fillMaxWidth().padding(bottom = 16.dp)
-        .then(if (prominent) Modifier.background(pageSurface, pageShape).padding(12.dp) else Modifier),
+        .then(if (prominent) Modifier.background(conversationColors.surfaceContainerHigh, pageShape).padding(12.dp) else Modifier),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(if (prominent) 48.dp else 28.dp).clip(CircleShape)
-            .background(conversationColors.surfaceVariant), contentAlignment = Alignment.Center) {
+            .background(conversationColors.surfaceContainerHighest), contentAlignment = Alignment.Center) {
             if (portrait != null) Image(remember(portrait) { portrait.asImageBitmap() },
                 contentDescription = null, contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize())
@@ -124,7 +125,7 @@ private fun PageIdentity(name: String, portrait: Bitmap?, prominent: Boolean) {
 
 @Composable
 private fun FeatureRow(row: ComposeUi.Row, ruled: Boolean) {
-    val surface = if (ruled) Modifier else Modifier.clip(pageShape).background(pageSurface)
+    val surface = if (ruled) Modifier else Modifier.clip(pageShape).background(conversationColors.surfaceContainer)
     Row(Modifier.fillMaxWidth().then(surface)
         .clickable(role = Role.Button) { row.action.run() }.heightIn(min = 68.dp)
         .padding(start = 16.dp, end = if (ruled) 0.dp else 16.dp, top = 12.dp, bottom = 12.dp),
@@ -188,7 +189,7 @@ private fun PageBlock(block: ComposeUi.Block) {
     Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val header = if (block.action == null) Modifier else Modifier.fillMaxWidth()
-            .clickable(role = Role.Button) { block.action.run() }.padding(vertical = 6.dp)
+            .clickable(role = Role.Button) { block.action.run() }.heightIn(min = 48.dp)
         Row(header, verticalAlignment = Alignment.CenterVertically) {
             Text(block.title, if (block.action == null) Modifier.semantics { heading() } else Modifier.weight(1f).semantics { heading() },
                 color = pageMuted, style = MaterialTheme.typography.titleSmall)
@@ -208,22 +209,28 @@ private fun PageBlock(block: ComposeUi.Block) {
 private fun PageRows(panel: ComposeUi.Panel) {
     val episodes = panel.key == "episodes" || panel.key.startsWith("episode:")
     panel.rows.forEachIndexed { index, row ->
-        if (index == 0 || row.section != panel.rows[index - 1].section) {
-            if (index > 0) Spacer(Modifier.height(16.dp))
-            if (row.section.isNotEmpty()) Text(row.section, Modifier.padding(bottom = 8.dp).semantics { heading() },
+        val first = index == 0 || row.section != panel.rows[index - 1].section
+        val last = index == panel.rows.lastIndex || row.section != panel.rows[index + 1].section
+        if (first) {
+            if (index > 0 || panel.featuredRows.isNotEmpty()) Spacer(Modifier.height(16.dp))
+            if (row.section.isNotEmpty()) Text(row.section,
+                Modifier.padding(start = 4.dp, bottom = 8.dp).semantics { heading() },
                 color = pageMuted, style = MaterialTheme.typography.titleSmall)
         }
-        HorizontalDivider(color = pageRule)
-        val interaction = if (row.toggle) Modifier.toggleable(row.checked, role = Role.Switch) { row.action.run() }
+        val topRadius = if (first) pageRadius else 0.dp
+        val bottomRadius = if (last) pageRadius else 0.dp
+        val shape = RoundedCornerShape(topRadius, topRadius, bottomRadius, bottomRadius)
+        val interaction = if (row.toggle) Modifier.toggleable(row.checked, enabled = row.enabled, role = Role.Switch) { row.action.run() }
              else Modifier.clickable(enabled = row.enabled, role = if (panel.choices) Role.RadioButton else Role.Button) { row.action.run() }
-        Row(Modifier.fillMaxWidth()
+        if (!first) HorizontalDivider(color = pageRule)
+        Row(Modifier.fillMaxWidth().clip(shape).background(pageSurface)
             .semantics { if (!row.toggle && (panel.choices || row.checked)) selected = row.checked }
             .then(interaction)
-            .heightIn(min = 56.dp).padding(vertical = if (episodes) 16.dp else 12.dp),
+            .heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = if (episodes) 16.dp else 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             val ink = if (row.destructive) MaterialTheme.colorScheme.error else pageInk
-            if (panel.choices) RadioButton(selected = row.checked, onClick = null)
-            else if (row.icon >= 0) Box(Modifier.size(36.dp).background(pageSurface, RoundedCornerShape(8.dp)),
+            if (panel.choices) RadioButton(selected = row.checked, onClick = null, enabled = row.enabled)
+            else if (row.icon >= 0) Box(Modifier.size(36.dp).background(conversationColors.surfaceContainerHigh, rowIconShape),
                 contentAlignment = Alignment.Center) {
                 val icon = when {
                     row.icon == 2 || row.icon == 5 && panel.key == "people" -> ConversationIcons.Person
@@ -240,7 +247,7 @@ private fun PageRows(panel: ComposeUi.Panel) {
                 if (row.description.isNotEmpty()) Text(row.description, color = pageMuted,
                     style = MaterialTheme.typography.bodyMedium)
             }
-            if (row.toggle) Switch(checked = row.checked, onCheckedChange = null)
+            if (row.toggle) Switch(checked = row.checked, onCheckedChange = null, enabled = row.enabled)
              else if (row.enabled && !panel.choices && panel.key != "display") Icon(if (row.checked) ConversationIcons.Check else ConversationIcons.Chevron,
                 null, tint = pageMuted, modifier = Modifier.size(18.dp))
         }
@@ -250,7 +257,7 @@ private fun PageRows(panel: ComposeUi.Panel) {
 @Composable
 private fun DisplayPreview(textSize: Int, messageGap: Int) {
     val style = chatTextStyle(textSize)
-    Column(Modifier.fillMaxWidth().padding(bottom = 20.dp).border(1.dp, pageRule, pageShape).padding(16.dp)) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 20.dp).background(pageSurface, RoundedCornerShape(30.dp)).padding(12.dp)) {
         Text("プレビュー", color = pageMuted, style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.padding(bottom = 12.dp).semantics { heading() })
         Text("おかえり。今日どうだった？", style = style,
@@ -268,7 +275,8 @@ private fun DisplaySlider(setting: ComposeUi.Setting) {
     Row(Modifier.fillMaxWidth().padding(top = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(setting.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        Text(setting.value.toString(), color = pageMuted, style = MaterialTheme.typography.bodyMedium)
+        Text(setting.value.toString(), color = pageMuted,
+            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
     }
     Slider(value = setting.value.toFloat(), onValueChange = {
         setting.value = it.roundToInt()
@@ -276,10 +284,10 @@ private fun DisplaySlider(setting: ComposeUi.Setting) {
     }, valueRange = setting.min.toFloat()..setting.max.toFloat(), steps = setting.max - setting.min - 1,
         colors = SliderDefaults.colors(
             thumbColor = pageAccent,
-            activeTrackColor = conversationColors.outline,
-            inactiveTrackColor = conversationColors.surfaceVariant,
-            activeTickColor = pageBackground.copy(alpha = 0.45f),
-            inactiveTickColor = pageMuted.copy(alpha = 0.24f),
+            activeTrackColor = pageAccent,
+            inactiveTrackColor = conversationColors.outline,
+            activeTickColor = conversationColors.onPrimary,
+            inactiveTickColor = pageBackground,
         ),
         modifier = Modifier.fillMaxWidth().semantics { contentDescription = setting.label })
 }
