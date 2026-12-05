@@ -19,6 +19,10 @@ final class SseReader {
 
     static String readAuto(InputStream input, Consumer<String> onDelta) throws IOException {
         BufferedInputStream buffered = new BufferedInputStream(input);
+        return isJson(buffered) ? readJson(buffered, onDelta) : read(buffered, onDelta);
+    }
+
+    static boolean isJson(BufferedInputStream buffered) throws IOException {
         buffered.mark(64);
         int first = buffered.read(), skipped = 0;
         if (first == 0xef) {
@@ -27,22 +31,14 @@ final class SseReader {
         }
         while ((first == ' ' || first == '\n' || first == '\r' || first == '\t') && ++skipped < 48) first = buffered.read();
         buffered.reset();
-        if (first == '{') return readJson(buffered, onDelta);
-        if (first == 'd' || first == 'e' || first == ':' || first == 'r') return read(buffered, onDelta);
+        if (first == '{') return true;
+        if (first == 'd' || first == 'e' || first == ':' || first == 'r') return false;
         throw new StreamFailure("AIの応答本文の形式を確認できませんでした。");
     }
 
     static String readJson(InputStream input, Consumer<String> onDelta) throws IOException {
-        InputStreamReader reader = new InputStreamReader(input, StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT));
-        StringBuilder text = new StringBuilder();
-        char[] buffer = new char[4096]; int count;
-        while ((count = reader.read(buffer)) != -1) {
-            if (text.length() + count > LIMIT) throw limit();
-            text.append(buffer, 0, count);
-        }
         try {
-            JSONObject response = new JSONObject(text.toString());
+            JSONObject response = readObject(input);
             if (!"response".equals(response.optString("object")) || !"completed".equals(response.optString("status")))
                 throw new StreamFailure("AIの応答の完了を確認できませんでした。");
             return event(new JSONObject().put("type", "response.completed").put("response", response).toString(),
@@ -51,12 +47,32 @@ final class SseReader {
         catch (Exception error) { throw new StreamFailure("AIの応答形式を読み取れませんでした。"); }
     }
 
+    static JSONObject readObject(InputStream input) throws IOException {
+        InputStreamReader reader = new InputStreamReader(input, StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT));
+        StringBuilder text = new StringBuilder();
+        char[] buffer = new char[4096]; int count;
+        while ((count = reader.read(buffer)) != -1) {
+            if (text.length() + count > LIMIT) throw limit();
+            text.append(buffer, 0, count);
+        }
+        try { return new JSONObject(text.toString()); }
+        catch (Exception error) { throw new StreamFailure("AIの応答形式を読み取れませんでした。"); }
+    }
+
     static String read(InputStream input, Consumer<String> onDelta) throws IOException {
+        StringBuilder output = new StringBuilder();
+        Set<String> hiddenItems = new HashSet<>();
+        return readEvents(input, data -> event(data, output, onDelta, hiddenItems));
+    }
+
+    interface EventReader { String read(String data) throws IOException; }
+
+    static String readEvents(InputStream input, EventReader events) throws IOException {
         PushbackReader reader = new PushbackReader(new InputStreamReader(input,
                 StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                         .onUnmappableCharacter(CodingErrorAction.REPORT)), 1);
-        StringBuilder event = new StringBuilder(), output = new StringBuilder();
-        Set<String> hiddenItems = new HashSet<>();
+        StringBuilder event = new StringBuilder();
         String line;
         boolean first = true;
         while ((line = line(reader)) != null) {
@@ -64,7 +80,7 @@ final class SseReader {
             first = false;
             if (line.isEmpty()) {
                 if (event.length() == 0) continue;
-                String result = event(event.toString(), output, onDelta, hiddenItems);
+                String result = events.read(event.toString());
                 if (result != null) return result;
                 event.setLength(0);
             } else if (line.startsWith("data:")) {

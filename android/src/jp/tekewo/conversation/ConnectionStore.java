@@ -98,6 +98,7 @@ final class ConnectionStore {
 
     private IOException failure() {
         if (alias.startsWith("conversation.images-")) return new IOException("データの暗号鍵を安全に保存・読込できません。復元キーを保管し、アプリのデータを消さずに再試行してください。");
+        if (alias.equals("conversation.compatible-api.credentials.v1")) return new IOException("互換APIの接続情報を安全に保存・読込できませんでした。再設定してください。");
         return new IOException(alias.equals("conversation.chatgpt.credentials.v1")
                 ? "ChatGPT の接続情報を安全に保存・読込できませんでした。サインアウトして再接続してください。"
                 : "画像生成APIの接続情報を安全に保存・読込できませんでした。再設定してください。");

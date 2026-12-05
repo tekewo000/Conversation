@@ -164,10 +164,10 @@ public final class InitiativeWork extends Worker {
 
     private static String request(Context context, ChatGptConnection connection, Trigger trigger, BooleanSupplier allowed,
                                   String instructions, JSONArray input, Consumer<String> delta) throws IOException {
-        if (!allowed.getAsBoolean() || !enabled(context, trigger) || !connection.hasSession()) throw new IOException();
+        if (!allowed.getAsBoolean() || !enabled(context, trigger) || !connection.isReady()) throw new IOException();
         List<ChatRequest.Model> models = connection.listModels();
         SharedPreferences settings = settings(context);
-        String preferred = settings.getString("model_slug", "");
+        String preferred = settings.getString(connection.modelPreference(), "");
         ChatRequest.Model model = models.get(0);
         for (ChatRequest.Model candidate : models) if (candidate.slug.equals(preferred)) { model = candidate; break; }
         String effort = settings.getString("reasoning_effort:" + model.slug, "");

@@ -86,7 +86,7 @@ public final class MemoryWork extends Worker {
         try {
             DataMigration.ensure(context);
             connection = new ChatGptConnection(context);
-            if (!connection.hasSession()) return Result.success();
+            if (!connection.isReady()) return Result.success();
             PersonRegistry.Person person;
             synchronized (MainActivity.storeGate) { person = new PersonRegistry(context.getFilesDir()).active(); }
             if (person == null) return Result.success();
@@ -113,7 +113,8 @@ public final class MemoryWork extends Worker {
             if (models.isEmpty()) throw new IOException("利用できるモデルがありません。");
             SharedPreferences preferences = settings(context);
             ChatRequest.Model model = models.get(0);
-            for (ChatRequest.Model candidate : models) if (candidate.slug.equals(preferences.getString("model_slug", ""))) model = candidate;
+            String selected = preferences.getString(connection.modelPreference(), "");
+            for (ChatRequest.Model candidate : models) if (candidate.slug.equals(selected)) model = candidate;
             String effort = preferences.getString("reasoning_effort:" + model.slug, "");
             if (!model.efforts.contains(effort)) effort = "";
             ChatRequest request = new ChatRequest(model, effort, model.supportsFast && preferences.getBoolean("fast_mode:" + model.slug, false));

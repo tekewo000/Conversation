@@ -13,10 +13,12 @@ final class ChatRequest {
         final String slug, displayName;
         final List<String> efforts;
         final boolean supportsFast;
+        final boolean textOnly;
 
         Model(JSONObject value) throws JSONException {
             slug = value.getString("slug");
             displayName = value.getString("display_name");
+            textOnly = value.optBoolean("text_only");
             List<String> supported = new ArrayList<>();
             JSONArray levels = value.optJSONArray("supported_reasoning_levels");
             if (levels != null) for (int i = 0; i < levels.length(); i++) {

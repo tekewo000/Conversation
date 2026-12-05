@@ -15,7 +15,7 @@ $classes = Join-Path $repo 'build/connection-tests'
 New-Item -ItemType Directory -Force -Path $classes | Out-Null
 $sourceRoot = Join-Path $repo 'android/src/jp/tekewo/conversation'
 $tests = @(Get-ChildItem -LiteralPath 'android/tests' -Filter '*.java' -Recurse | ForEach-Object { $_.FullName })
-$sources = @("$sourceRoot/OAuthValidation.java", "$sourceRoot/SseReader.java", "$sourceRoot/ChatRequest.java") + $tests
+$sources = @("$sourceRoot/OAuthValidation.java", "$sourceRoot/SseReader.java", "$sourceRoot/ChatRequest.java", "$sourceRoot/OpenAiCompatible.java") + $tests
 if (Test-Path -LiteralPath "$sourceRoot/ChatSession.java") { $sources += "$sourceRoot/ChatSession.java" }
 if (Test-Path -LiteralPath "$sourceRoot/BackupArchive.java") { $sources += "$sourceRoot/BackupArchive.java" }
 $sources += @('PersonDocument', 'PersonRegistry', 'GitArchiveFiles', 'GitHubBackup', 'ReplyText', 'HttpRequestPool', 'AttachmentFiles', 'ImageApi', 'ImageVault', 'DataVault', 'DataFiles', 'PersonState', 'EncryptedArchive', 'BackupRestore', 'InitiativePolicy') | ForEach-Object { "$sourceRoot/$_.java" }
@@ -31,7 +31,7 @@ if (Test-Path -LiteralPath "$sourceRoot/BackupArchive.java") {
     & "$($toolchain.JavaHome)/bin/java.exe" '-Dfile.encoding=UTF-8' -ea -classpath "$classes;$jsonJar" jp.tekewo.conversation.BackupArchiveTest
     if ($LASTEXITCODE -ne 0) { throw 'Backup archive tests failed.' }
 }
-foreach ($test in @('PersonDocumentTest', 'PersonRegistryTest', 'GitArchiveFilesTest', 'GitHubBackupTest', 'HttpRequestPoolTest', 'ReplyTextTest', 'AttachmentFilesTest', 'ImageApiTest', 'ImageVaultTest', 'DataVaultTest', 'DataFilesTest', 'EncryptedArchiveTest', 'InitiativePolicyTest')) {
+foreach ($test in @('OpenAiCompatibleTest', 'PersonDocumentTest', 'PersonRegistryTest', 'GitArchiveFilesTest', 'GitHubBackupTest', 'HttpRequestPoolTest', 'ReplyTextTest', 'AttachmentFilesTest', 'ImageApiTest', 'ImageVaultTest', 'DataVaultTest', 'DataFilesTest', 'EncryptedArchiveTest', 'InitiativePolicyTest')) {
     & "$($toolchain.JavaHome)/bin/java.exe" '-Dfile.encoding=UTF-8' -ea -classpath "$classes;$jsonJar" "jp.tekewo.conversation.$test"
     if ($LASTEXITCODE -ne 0) { throw "$test failed." }
 }

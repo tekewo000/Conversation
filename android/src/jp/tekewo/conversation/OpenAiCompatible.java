@@ -1,0 +1,147 @@
+package jp.tekewo.conversation;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import java.io.BufferedInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+
+final class OpenAiCompatible {
+    final String baseUrl, apiKey;
+
+    OpenAiCompatible(String address, String key) throws IOException {
+        try {
+            URI uri = new URI(address.trim());
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
+                    || uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null
+                    || uri.getPort() == 0 || uri.getPort() > 65535 || address.length() > 2048)
+                throw new URISyntaxException("", "Invalid endpoint");
+            String path = uri.normalize().getRawPath().replaceAll("/+$", "");
+            baseUrl = "https://" + uri.getRawAuthority() + (path.isEmpty() ? "/v1" : path);
+        } catch (URISyntaxException error) {
+            throw new IOException("接続先には https:// で始まるAPIのURLを入力してください。");
+        }
+        apiKey = key.trim();
+        if (apiKey.length() > 4096 || apiKey.chars().anyMatch(value -> value < 33 || value > 126))
+            throw new IOException("APIキーの形式を確認してください。");
+    }
+
+    static List<ChatRequest.Model> models(JSONObject catalog) throws IOException, JSONException {
+        JSONArray data = catalog.getJSONArray("data");
+        List<ChatRequest.Model> models = new ArrayList<>();
+        for (int i = 0; i < data.length(); i++) {
+            JSONObject entry = data.optJSONObject(i);
+            if (entry == null || !(entry.opt("id") instanceof String)) continue;
+            String id = entry.getString("id");
+            if (!id.trim().isEmpty()) models.add(new ChatRequest.Model(new JSONObject().put("slug", id)
+                    .put("display_name", id).put("text_only", textOnly(entry.optJSONObject("architecture")))));
+        }
+        if (models.isEmpty()) throw new IOException("接続先に利用できるモデルがありません。");
+        return models;
+    }
+
+    private static boolean textOnly(JSONObject architecture) {
+        JSONArray modalities = architecture == null ? null : architecture.optJSONArray("input_modalities");
+        return modalities != null && modalities.length() == 1 && "text".equals(modalities.optString(0));
+    }
+
+    static JSONObject body(ChatRequest request, String instructions, JSONArray input) throws IOException, JSONException {
+        if (request.model == null || request.model.slug.isEmpty() || input == null || input.length() == 0)
+            throw new IOException("モデルとメッセージを指定してください。");
+        JSONArray messages = new JSONArray();
+        if (instructions != null && !instructions.isEmpty())
+            messages.put(new JSONObject().put("role", "system").put("content", instructions));
+        for (int i = 0; i < input.length(); i++) {
+            JSONObject item = input.getJSONObject(i);
+            Object content = item.get("content");
+            if (content instanceof JSONArray) content = parts((JSONArray)content);
+            messages.put(new JSONObject().put("role", item.getString("role")).put("content", content));
+        }
+        return new JSONObject().put("model", request.model.slug).put("messages", messages).put("stream", true);
+    }
+
+    private static Object parts(JSONArray input) throws IOException, JSONException {
+        JSONArray result = new JSONArray();
+        List<String> text = new ArrayList<>();
+        for (int i = 0; i < input.length(); i++) {
+            JSONObject part = input.getJSONObject(i);
+            switch (part.getString("type")) {
+                case "input_text":
+                case "output_text":
+                    String value = part.getString("text");
+                    text.add(value);
+                    result.put(new JSONObject().put("type", "text").put("text", value));
+                    break;
+                case "input_image":
+                    result.put(new JSONObject().put("type", "image_url")
+                            .put("image_url", new JSONObject().put("url", part.getString("image_url"))));
+                    break;
+                case "input_file":
+                    result.put(new JSONObject().put("type", "file")
+                            .put("file", new JSONObject().put("filename", part.getString("filename"))
+                                    .put("file_data", part.getString("file_data"))));
+                    break;
+                default:
+                    throw new IOException("この種類の添付ファイルを互換APIへ送信できません。");
+            }
+        }
+        return text.size() == result.length() ? String.join("\n", text) : result;
+    }
+
+    static String read(InputStream input, Consumer<String> onDelta) throws IOException {
+        BufferedInputStream buffered = new BufferedInputStream(input);
+        StringBuilder output = new StringBuilder();
+        if (SseReader.isJson(buffered)) {
+            String result = chunk(SseReader.readObject(buffered), false, output, onDelta);
+            return result == null ? completed(output) : result;
+        }
+        return SseReader.readEvents(buffered, data -> "[DONE]".equals(data.trim())
+                ? completed(output) : chunk(parse(data), true, output, onDelta));
+    }
+
+    private static JSONObject parse(String data) throws IOException {
+        try { return new JSONObject(data); }
+        catch (JSONException error) { throw new SseReader.StreamFailure("互換APIの応答形式を読み取れませんでした。"); }
+    }
+
+    private static String chunk(JSONObject value, boolean streamed, StringBuilder output, Consumer<String> onDelta)
+            throws IOException {
+        JSONObject error = value.optJSONObject("error");
+        if (error != null) throw new SseReader.StreamFailure("互換APIが応答を完了できませんでした。",
+                inputTooLarge(error));
+        JSONArray choices = value.optJSONArray("choices");
+        if (choices == null) throw new SseReader.StreamFailure("互換APIの応答に選択肢がありません。");
+        JSONObject choice = choices.optJSONObject(0);
+        if (choice == null) return null;
+        String reason = choice.isNull("finish_reason") ? "" : choice.optString("finish_reason");
+        if (!reason.isEmpty() && !reason.equals("stop"))
+            throw new SseReader.StreamFailure(reason.equals("length") ? "モデルの出力上限で応答が途中で終了しました。"
+                    : "互換APIがテキストの応答を完了できませんでした。");
+        JSONObject message = choice.optJSONObject(streamed ? "delta" : "message");
+        if (message != null && message.opt("content") instanceof String) {
+            String content = message.optString("content");
+            if (output.length() + content.length() > 2 * 1024 * 1024)
+                throw new SseReader.StreamFailure("応答が長すぎます。会話を短くしてお試しください。");
+            output.append(content);
+            if (!content.isEmpty()) onDelta.accept(content);
+        }
+        return reason.equals("stop") ? completed(output) : null;
+    }
+
+    private static String completed(StringBuilder output) throws IOException {
+        if (output.toString().trim().isEmpty()) throw new SseReader.StreamFailure("テキストの応答がありませんでした。");
+        return output.toString();
+    }
+
+    static boolean inputTooLarge(JSONObject error) {
+        String code = error.optString("code");
+        return "context_length_exceeded".equals(code) || "exceed_context_size_error".equals(error.optString("type"))
+                || error.optInt("n_prompt_tokens", 0) > error.optInt("n_ctx", Integer.MAX_VALUE);
+    }
+}

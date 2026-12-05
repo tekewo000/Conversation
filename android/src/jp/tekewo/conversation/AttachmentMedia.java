@@ -89,6 +89,18 @@ final class AttachmentMedia {
         return output.toByteArray();
     }
     static JSONArray input(File person, JSONArray turns) throws Exception {
+        return input(person, turns, false);
+    }
+
+    static void checkAttachments(String text, boolean textOnly) throws IOException {
+        if (!textOnly) return;
+        for (AttachmentFiles.Ref ref : AttachmentFiles.references(text)) {
+            if (!ref.fileName.endsWith(".txt"))
+                throw new IOException("選択中のモデルが読み取れる添付はテキストファイルです。添付を外すか、対応モデルを選んでください。");
+        }
+    }
+
+    static JSONArray input(File person, JSONArray turns, boolean textOnly) throws Exception {
         JSONArray result = new JSONArray(turns.toString());
         int remainingImages = 24, remainingDocuments = 4;
         long remainingBytes = 12 * 1024 * 1024;
@@ -102,7 +114,9 @@ final class AttachmentMedia {
             for (AttachmentFiles.Ref ref : refs) {
                 int firstPart = parts.length();
                 parts.put(new JSONObject().put("type", "input_text").put("text", "添付: " + ref.name));
-                if (ref.image() && remainingImages > 0) {
+                if (textOnly && !ref.fileName.endsWith(".txt")) {
+                    parts.put(new JSONObject().put("type", "input_text").put("text", "テキスト専用モデルのため、過去の添付内容は送信していません。"));
+                } else if (ref.image() && remainingImages > 0) {
                     byte[] raw = AttachmentFiles.read(person, ref);
                     Bitmap bitmap = thumbnail(raw);
                     try { parts.put(image(bitmap)); } finally { bitmap.recycle(); }
