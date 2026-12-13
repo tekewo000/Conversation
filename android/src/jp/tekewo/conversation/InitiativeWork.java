@@ -166,15 +166,11 @@ public final class InitiativeWork extends Worker {
                                   String instructions, JSONArray input, Consumer<String> delta) throws IOException {
         if (!allowed.getAsBoolean() || !enabled(context, trigger) || !connection.isReady()) throw new IOException();
         List<ChatRequest.Model> models = connection.listModels();
-        SharedPreferences settings = settings(context);
-        String preferred = settings.getString(connection.modelPreference(), "");
-        ChatRequest.Model model = models.get(0);
-        for (ChatRequest.Model candidate : models) if (candidate.slug.equals(preferred)) { model = candidate; break; }
-        String effort = settings.getString("reasoning_effort:" + model.slug, "");
-        if (!model.efforts.contains(effort)) effort = "";
-        boolean fast = model.supportsFast && settings.getBoolean("fast_mode:" + model.slug, false);
+        String preferred = connection.modelSettings.getString(connection.modelPreference(), "");
+        ChatRequest.Model model = ChatRequest.findModel(models, preferred);
+        ChatRequest request = connection.savedRequest(model == null ? models.get(0) : model, false);
         if (!allowed.getAsBoolean() || !enabled(context, trigger)) throw new IOException();
-        return connection.request(new ChatRequest(model, effort, fast), instructions, input, delta, true);
+        return connection.request(request, instructions, input, delta, true);
     }
 
     static void notifyBackgroundMessage(Context context, BooleanSupplier background) {

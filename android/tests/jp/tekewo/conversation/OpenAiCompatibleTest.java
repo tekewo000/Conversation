@@ -82,6 +82,31 @@ public final class OpenAiCompatibleTest {
         JSONObject body = new ChatRequest(models.get(0), "", false).body("test",
                 new JSONArray().put(new JSONObject().put("role", "user").put("content", "hello")));
         assert !body.getBoolean("store") && body.getBoolean("stream") && body.has("input");
+        assert !body.has("reasoning");
+        ids.put(new JSONObject().put("id", "gpt-6.3-astra")).put(new JSONObject().put("id", "gpt-6-luna"))
+                .put(new JSONObject().put("id", "gpt-5.6-luna")).put(new JSONObject().put("id", "gpt-6-luna-2026-01-01"));
+        java.util.List<ChatRequest.Model> official = api.availableModels(catalog);
+        assert official.size() == 5 && official.get(0).slug.equals("gpt-5.4-mini");
+        ChatRequest.Model astra = ChatRequest.findModel(official, "gpt-6.3-astra");
+        ChatRequest.Model luna = ChatRequest.findModel(official, "gpt-6-luna");
+        ChatRequest.Model terra = ChatRequest.findModel(official, "gpt-6.1-terra");
+        assert astra.efforts.equals(java.util.Arrays.asList("low", "medium", "high", "xhigh", "max"));
+        assert luna.efforts.equals(terra.efforts) && luna.efforts.contains("none") && luna.efforts.contains("max");
+        assert !official.get(0).efforts.contains("max");
+        JSONArray turns = body.getJSONArray("input");
+        invalid(() -> new ChatRequest(astra, "none", false).body("", turns));
+        assert new ChatRequest(luna, "none", false).body("", turns).getJSONObject("reasoning").getString("effort").equals("none");
+        assert new ChatRequest(astra, "low", false).body("", turns).getJSONObject("reasoning").getString("effort").equals("low");
+        ChatRequest.Model custom = ChatRequest.findModel(old.active.availableModels(catalog), astra.slug);
+        assert custom.efforts.isEmpty() : "A compatible endpoint can use an official-looking ID";
+        assert !OpenAiCompatible.body(new ChatRequest(custom, "", false), "", turns).has("reasoning_effort");
+        invalid(() -> OpenAiCompatible.body(new ChatRequest(custom, "low", false), "", turns));
+        ids.put(new JSONObject().put("id", "custom").put("supported_reasoning_levels",
+                new JSONArray().put("low").put(new JSONObject().put("effort", "high")).put("low")));
+        ChatRequest.Model advertised = ChatRequest.findModel(old.active.availableModels(catalog), "custom");
+        assert advertised.efforts.equals(java.util.Arrays.asList("low", "high"));
+        JSONObject compatible = OpenAiCompatible.body(new ChatRequest(advertised, "high", false), "", turns);
+        assert !compatible.has("reasoning") && compatible.getString("reasoning_effort").equals("high");
         assert api.failureMessage(429, "credit_balance_exhausted", false).contains("残高");
         assert !api.failureMessage(429, "rate_limit_exceeded", false).contains("残高");
         assert !api.failureMessage(401, key, false).contains(key);

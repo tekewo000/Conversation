@@ -88,8 +88,13 @@ public final class ChatGptConnection {
         checked(attempt);
     }
 
+    // Activity.getPreferences() changes its file name with an application ID suffix.
+    // Workers and the UI must always use the original shared file.
+    final android.content.SharedPreferences modelSettings;
+
     public ChatGptConnection(Context context) {
         this.activity = context instanceof Activity ? (Activity)context : null;
+        modelSettings = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
         store = new ConnectionStore(context.getApplicationContext());
         compatibleStore = new ConnectionStore(context.getApplicationContext(), "compatible-api");
         synchronized (operationLock) {
@@ -134,6 +139,27 @@ public final class ChatGptConnection {
     String modelPreference() {
         return usesOpenAi() ? "openai_model_slug" : usesApi() ? "compatible_model_slug" : "model_slug";
     }
+
+    String savedEffort(String slug, boolean memory) {
+        // Before role-specific settings only ChatGPT had an Effort picker. Keep that value
+        // as a read-only fallback so changing one role cannot move the other.
+        String legacy = usesApi() ? "" : modelSettings.getString("reasoning_effort:" + slug, "");
+        return modelSettings.getString(ChatRequest.effortPreference(modelPreference(), memory, slug), legacy);
+    }
+
+    ChatRequest savedRequest(ChatRequest.Model model, boolean memory) {
+        String effort = savedEffort(model.slug, memory);
+        if (!model.efforts.contains(effort)) effort = "";
+        boolean fast = model.supportsFast && modelSettings.getBoolean("fast_mode:" + model.slug, false);
+        return new ChatRequest(model, effort, fast);
+    }
+
+    ChatRequest memoryRequest(List<ChatRequest.Model> models) throws IOException {
+        String key = modelPreference();
+        return savedRequest(ChatRequest.memoryModel(models, modelSettings.getString(key, ""),
+                modelSettings.getString(ChatRequest.memoryPreference(key), "")), true);
+    }
+
     String compatibleUrl() {
         OpenAiCompatible config = routes.custom;
         return config == null ? "" : config.baseUrl;

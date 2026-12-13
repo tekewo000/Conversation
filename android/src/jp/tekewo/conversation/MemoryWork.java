@@ -1,7 +1,6 @@
 package jp.tekewo.conversation;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import androidx.work.BackoffPolicy;
 import androidx.work.Constraints;
 import androidx.work.Data;
@@ -12,7 +11,6 @@ import androidx.work.WorkManager;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 import java.io.IOException;
-import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -33,7 +31,6 @@ public final class MemoryWork extends Worker {
     private String operation = "記憶の整理";
 
     public MemoryWork(Context context, WorkerParameters parameters) { super(context, parameters); }
-    private static SharedPreferences settings(Context context) { return context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE); }
     static boolean isRunning() { return recordsRunning.get() || maintenanceRunning.get(); }
     static String status(Context context) {
         JSONObject state;
@@ -109,15 +106,7 @@ public final class MemoryWork extends Worker {
             android.util.Log.i("ConversationMemory", rebuilding ? "Starting historical rebuild" : records ? "Starting records messages=" + batchMessages : "Starting persona review");
             if (rebuilding) rebuild.phase("AIへの接続を確認しています");
             else phase(records, operation + "：AIへの接続を確認しています");
-            List<ChatRequest.Model> models = connection.listModels();
-            if (models.isEmpty()) throw new IOException("利用できるモデルがありません。");
-            SharedPreferences preferences = settings(context);
-            ChatRequest.Model model = models.get(0);
-            String selected = preferences.getString(connection.modelPreference(), "");
-            for (ChatRequest.Model candidate : models) if (candidate.slug.equals(selected)) model = candidate;
-            String effort = preferences.getString("reasoning_effort:" + model.slug, "");
-            if (!model.efforts.contains(effort)) effort = "";
-            ChatRequest request = new ChatRequest(model, effort, model.supportsFast && preferences.getBoolean("fast_mode:" + model.slug, false));
+            ChatRequest request = connection.memoryRequest(connection.listModels());
             session = new ChatSession(store);
             updated();
             ChatSession.Transport backend = (instructions, input, delta) -> {

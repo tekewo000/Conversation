@@ -107,6 +107,8 @@ final class AttachmentMedia {
         for (int index = result.length() - 1; index >= 0; index--) {
             JSONObject turn = result.getJSONObject(index);
             String text = turn.optString("content");
+            // Reference JSON can quote old attachment links. Never expand them into media.
+            if (index == 0 && text.startsWith(ChatSession.REFERENCE_HEADER)) continue;
             List<AttachmentFiles.Ref> refs = AttachmentFiles.references(text);
             if (refs.isEmpty()) continue;
             JSONArray parts = new JSONArray().put(new JSONObject().put("type", "input_text")

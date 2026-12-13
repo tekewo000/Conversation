@@ -115,6 +115,14 @@ short_term_context_keeps_thirty_exchanges_plus_current_input_with_escaped_long_t
  testing.expect(t,bool(rows[0].(json.Object)["truncated"].(json.Boolean)))
  testing.expect_value(t,string(rows[len(rows)-1].(json.Object)["content"].(json.String)),"今回の入力は全文")
  testing.expect(t,len(output)<800000,"Escaped long history must remain bounded while retaining every selected turn.")
+ reply:=string(conversation_context_semantic("unmatched","[]"))
+ compact,valid:=parse_json(transmute([]byte)reply,8)
+ assert(valid)
+ defer json.destroy_value(compact)
+ recent:=compact.(json.Object)["messages"].(json.Array)
+ if !testing.expect_value(t,len(recent),13) do return
+ testing.expect_value(t,i64(recent[0].(json.Object)["id"].(json.Integer)),59)
+ testing.expect_value(t,i64(recent[12].(json.Object)["id"].(json.Integer)),71)
 }
 
 @(test)
@@ -356,6 +364,7 @@ fts_search_uses_incremental_virtual_indexes :: proc(t: ^testing.T) {
  assert(execute("COMMIT"))
  output:=string(conversation_context("図書館"))
  testing.expect(t,strings.contains(output,"山梨県"))
+ testing.expect(t,strings.contains(string(conversation_context_semantic("図書館","[]")),"山梨県"),"The smaller reply window must retain old FTS hits without semantic candidates.")
  plan:=prepare("EXPLAIN QUERY PLAN SELECT rowid FROM memories_fts WHERE memories_fts MATCH ?1 ORDER BY rank LIMIT 30")
  assert(plan!=nil)
  defer sqlite3_finalize(plan)

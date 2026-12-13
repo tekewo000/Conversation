@@ -35,6 +35,18 @@ public final class ConnectionTest {
         fails(() -> new ChatRequest(model, "low", false).body("", new JSONArray()));
         ChatRequest.Model basic = new ChatRequest.Model(new JSONObject("{\"slug\":\"basic\",\"display_name\":\"Basic\"}"));
         check(basic.efforts.isEmpty() && !basic.supportsFast, "missing capabilities do not enable unsupported settings");
+        java.util.List<ChatRequest.Model> catalog = java.util.Arrays.asList(model, basic);
+        check(ChatRequest.memoryModel(catalog, "basic", "") == basic, "memory follows conversation by default");
+        check(ChatRequest.memoryModel(catalog, "missing", "") == model, "both follow the provider default");
+        check(ChatRequest.memoryModel(catalog, model.slug, "basic") == basic, "memory can use a different model");
+        check(ChatRequest.memoryModel(catalog, "basic", model.slug) == model, "explicit memory model stays pinned");
+        fails(() -> ChatRequest.memoryModel(catalog, model.slug, "missing"));
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (String key : new String[]{"model_slug", "openai_model_slug", "compatible_model_slug"}) {
+            check(keys.add(key) && keys.add(ChatRequest.memoryPreference(key)), "independent provider and task keys");
+            for (boolean memory : new boolean[]{false, true}) for (ChatRequest.Model candidate : catalog)
+                check(keys.add(ChatRequest.effortPreference(key, memory, candidate.slug)), "independent effort per role, model and provider");
+        }
         check(!new ChatRequest(basic, "", false).body("", turns).has("reasoning"), "models without reasoning still work");
         fails(() -> new ChatRequest(basic, "", true).body("", turns));
         ChatRequest.Model legacy = new ChatRequest.Model(new JSONObject("{\"slug\":\"legacy\",\"display_name\":\"Legacy\",\"additional_speed_tiers\":[\"fast\"]}"));

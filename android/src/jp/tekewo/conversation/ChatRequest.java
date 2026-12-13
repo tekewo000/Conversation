@@ -15,6 +15,13 @@ final class ChatRequest {
         final boolean supportsFast;
         final boolean textOnly;
 
+        Model(String id, boolean textOnly, List<String> efforts) {
+            slug = displayName = id;
+            this.textOnly = textOnly;
+            this.efforts = Collections.unmodifiableList(new ArrayList<>(efforts));
+            supportsFast = false;
+        }
+
         Model(JSONObject value) throws JSONException {
             slug = value.getString("slug");
             displayName = value.getString("display_name");
@@ -39,6 +46,30 @@ final class ChatRequest {
         }
     }
 
+    static String memoryPreference(String conversationPreference) {
+        return "memory_" + conversationPreference;
+    }
+
+    static String effortPreference(String conversationPreference, boolean memory, String slug) {
+        return "effort:" + (memory ? memoryPreference(conversationPreference) : conversationPreference) + ":" + slug;
+    }
+
+    static Model findModel(List<Model> models, String slug) {
+        if (models != null) for (Model model : models) if (model.slug.equals(slug)) return model;
+        return null;
+    }
+
+    static Model memoryModel(List<Model> models, String conversation, String memory) throws IOException {
+        if (models.isEmpty()) throw new IOException("利用できるモデルがありません。");
+        if (memory.isEmpty()) {
+            Model selected = findModel(models, conversation);
+            return selected == null ? models.get(0) : selected;
+        }
+        Model selected = findModel(models, memory);
+        if (selected == null) throw new IOException("記憶整理用のモデルが利用できません。「モデルと応答」で選び直してください。");
+        return selected;
+    }
+
     final Model model;
     final String effort;
     final boolean fast;
@@ -49,12 +80,16 @@ final class ChatRequest {
         this.fast = fast;
     }
 
-    JSONObject body(String instructions, JSONArray input) throws IOException, JSONException {
+    void validate(JSONArray input) throws IOException {
         if (model == null || model.slug.isEmpty() || input == null || input.length() == 0)
             throw new IOException("モデルとメッセージを指定してください。");
         if (effort == null || (!effort.isEmpty() && !model.efforts.contains(effort)))
             throw new IOException("このモデルでは選択したEffortを利用できません。設定を選び直してください。");
         if (fast && !model.supportsFast) throw new IOException("このモデルではFastを利用できません。");
+    }
+
+    JSONObject body(String instructions, JSONArray input) throws IOException, JSONException {
+        validate(input);
         JSONObject body = new JSONObject().put("model", model.slug).put("instructions", instructions == null ? "" : instructions)
                 .put("input", input).put("stream", true).put("store", false)
                 .put("service_tier", fast ? "priority" : "default");

@@ -143,6 +143,128 @@ class MainActivityComposeTest {
         }
     }
 
+    @Test fun separateMemoryModelCanBePinnedAndReset() {
+        createManagementPerson()
+        val prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
+        val conversation = "model_slug"
+        val memory = ChatRequest.memoryPreference(conversation)
+        val previous = prefs.getString(conversation, null)
+        val previousMemory = prefs.getString(memory, null)
+        val models = listOf("chat", "small").map {
+            ChatRequest.Model(org.json.JSONObject().put("slug", it).put("display_name", it))
+        }
+        try {
+            prefs.edit().putString(conversation, "chat").remove(memory).commit()
+            compose.runOnUiThread {
+                val connection = MainActivity::class.java.getDeclaredField("connection").apply { isAccessible = true }.get(compose.activity)
+                ChatGptConnection::class.java.getDeclaredField("state").apply { isAccessible = true }.set(connection,
+                    org.json.JSONObject().put("access_token", "synthetic-ui-only").put("refresh_token", "synthetic-ui-only")
+                        .put("subject", "synthetic-ui-only").put("client_id", "synthetic-ui-only"))
+            }
+            compose.onNodeWithContentDescription("メニュー").performClick()
+            compose.onNodeWithText("設定").performClick()
+            compose.onNodeWithText("モデルと応答").performScrollTo().performClick()
+            compose.onNodeWithText("記憶整理用モデル").assertIsDisplayed()
+            compose.onNodeWithText("会話と同じ").assertIsDisplayed()
+            compose.runOnUiThread { compose.activity.showModelChoices(true, models) }
+            compose.onNodeWithText("small").performClick()
+            compose.onNodeWithText("small").assertIsDisplayed()
+            assertEquals("chat", prefs.getString(conversation, null))
+            assertEquals("small", prefs.getString(memory, null))
+            val workerConnection = ChatGptConnection(context)
+            assertEquals("small", workerConnection.memoryRequest(models).model.slug)
+            compose.runOnUiThread { compose.activity.showModelChoices(true, models) }
+            compose.onNodeWithText("会話と同じ").performClick()
+            compose.onNodeWithText("会話と同じ").assertIsDisplayed()
+            assertEquals("", prefs.getString(memory, null))
+            assertEquals("chat", workerConnection.memoryRequest(models).model.slug)
+        } finally {
+            prefs.edit().putString(conversation, previous).putString(memory, previousMemory).commit()
+        }
+    }
+
+    @Test fun independentEffortsWithChatGpt() = checkIndependentEfforts(false)
+
+    @Test fun independentEffortsWithOpenAi() = checkIndependentEfforts(true)
+
+    private fun checkIndependentEfforts(official: Boolean) {
+        createManagementPerson()
+        val api = OpenAiCompatible.openAi("sk-proj-synthetic_key_for_local_test_only")
+        val conversation = if (official) "openai_model_slug" else "model_slug"
+        val memory = ChatRequest.memoryPreference(conversation)
+        val astra = "gpt-6.3-astra"
+        val luna = "gpt-6-luna"
+        val catalog = org.json.JSONArray().put(org.json.JSONObject().put("id", astra))
+            .put(org.json.JSONObject().put("id", luna))
+        val models = if (official) api.availableModels(org.json.JSONObject().put("data", catalog)) else
+            listOf(astra, luna).map { id ->
+                val levels = org.json.JSONArray()
+                for (level in listOf("low", "medium", "high")) levels.put(org.json.JSONObject().put("effort", level))
+                ChatRequest.Model(org.json.JSONObject().put("slug", id).put("display_name", id)
+                    .put("supported_reasoning_levels", levels))
+            }
+        val prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
+        val legacy = "reasoning_effort:$astra"
+        val keys = listOf(conversation, memory, legacy, ChatRequest.effortPreference(conversation, false, astra),
+            ChatRequest.effortPreference(conversation, true, astra), ChatRequest.effortPreference(conversation, true, luna))
+        val previous = keys.associateWith { prefs.getString(it, null) }
+        val routeField = ChatGptConnection::class.java.getDeclaredField("routes").apply { isAccessible = true }
+        fun configure(connection: ChatGptConnection) {
+            routeField.set(connection, OpenAiCompatible.Routes(if (official) api else null, null))
+            if (!official) ChatGptConnection::class.java.getDeclaredField("state").apply { isAccessible = true }
+                .set(connection, org.json.JSONObject().put("access_token", "synthetic").put("refresh_token", "synthetic")
+                    .put("subject", "synthetic").put("client_id", "synthetic"))
+        }
+        fun selectEffort(label: String, value: String) {
+            compose.onNodeWithText(label).performScrollTo().performClick()
+            compose.waitUntil(10_000) { compose.onAllNodes(hasText(value)).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(value).performScrollTo().performClick()
+            compose.waitForIdle()
+        }
+        try {
+            val editor = prefs.edit()
+            keys.forEach { editor.remove(it) }
+            editor.putString(conversation, astra).putString(legacy, "medium").commit()
+            val connection = MainActivity::class.java.getDeclaredField("connection").apply { isAccessible = true }
+                .get(compose.activity) as ChatGptConnection
+            compose.runOnUiThread {
+                configure(connection)
+                MainActivity::class.java.getDeclaredField("availableModels").apply { isAccessible = true }
+                    .set(compose.activity, models)
+            }
+            compose.onNodeWithContentDescription("メニュー").performClick()
+            compose.onNodeWithText("設定").performClick()
+            compose.onNodeWithText("モデルと応答").performScrollTo().performClick()
+            compose.onNodeWithText("会話と同じ").assertIsDisplayed()
+            selectEffort("会話用Effort", "low")
+            assertEquals(if (official) "" else "medium", connection.memoryRequest(models).effort)
+            selectEffort("記憶整理用Effort", "high")
+            val worker = ChatGptConnection(context).also { configure(it) }
+            val turns = org.json.JSONArray().put(org.json.JSONObject().put("role", "user").put("content", "test"))
+            val chat = MainActivity::class.java.getDeclaredMethod("selectedRequest").apply { isAccessible = true }
+                .invoke(compose.activity) as ChatRequest
+            assertEquals("low", chat.body("", turns).getJSONObject("reasoning").getString("effort"))
+            assertEquals("high", worker.memoryRequest(models).body("", turns).getJSONObject("reasoning").getString("effort"))
+            compose.runOnUiThread { compose.activity.showModelChoices(true, models) }
+            compose.onNodeWithText(luna).performClick()
+            assertEquals(luna, worker.memoryRequest(models).model.slug)
+            assertEquals("", worker.memoryRequest(models).effort)
+            selectEffort("記憶整理用Effort", if (official) "none" else "medium")
+            assertEquals(if (official) "none" else "medium", worker.memoryRequest(models).effort)
+            assertEquals("low", connection.savedRequest(chat.model, false).effort)
+            compose.runOnUiThread { compose.activity.showModelChoices(true, models) }
+            compose.onNodeWithText("会話と同じ").performClick()
+            assertEquals("high", worker.memoryRequest(models).effort)
+            selectEffort("記憶整理用Effort", "既定（モデルに任せる）")
+            assertTrue(!worker.memoryRequest(models).body("", turns).has("reasoning"))
+            assertEquals("low", connection.savedRequest(chat.model, false).effort)
+        } finally {
+            val restore = prefs.edit()
+            previous.forEach { (key, value) -> restore.putString(key, value) }
+            restore.commit()
+        }
+    }
+
     @Test fun completedSignInRefreshesTheVisibleConnectionPage() {
         val preferences = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
         val welcome = preferences.getBoolean("plan_welcome", false)

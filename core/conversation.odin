@@ -647,6 +647,8 @@ conversation_memories :: proc "c" (query: cstring) -> cstring {
 // Serialize only selected hits/recent rows, with explicit escaped-byte budgets.
 // shortcut: evidence is excerpted to 2048 characters; add range reads if long-message evaluations need omitted sections.
 MEMORY_PROGRESS_JSON :: `json_object('processed_messages',(SELECT count(*) FROM messages WHERE id<=coalesce((SELECT min(first_id)-1 FROM jobs WHERE processed=0),(SELECT max(end_id) FROM jobs WHERE processed=1),0)),'total_messages',(SELECT count(*) FROM messages),'pending_jobs',(SELECT count(*) FROM jobs WHERE processed=0))`
+// Only the reply path binds ?3, including "[]" when semantic search is unavailable.
+// Keep the wider local window for the memory screen, extraction and query expansion.
 CONTEXT_JSON :: `WITH RECURSIVE query_grams(i,token) AS (
  SELECT 1,substr(?1,1,3) UNION ALL SELECT i+1,substr(?1,i+1,3) FROM query_grams WHERE i<min(length(?1)-1,64)
 ), fts_hits AS MATERIALIZED (
@@ -668,7 +670,7 @@ CONTEXT_JSON :: `WITH RECURSIVE query_grams(i,token) AS (
 ), active_promises AS (
  SELECT id FROM memory_current WHERE kind='promise' AND status='active' ORDER BY id DESC LIMIT 4
 ), current_recent AS (
- SELECT id FROM memory_current ORDER BY id DESC LIMIT 12
+ SELECT id FROM memory_current WHERE ?3 IS NULL ORDER BY id DESC LIMIT 12
 ), retrieval_hits AS (
  SELECT id,1.0/(60+row_number() OVER(ORDER BY score,id DESC)) AS weight FROM matched
  UNION ALL SELECT m.id,1.0/(61+CAST(s.key AS INTEGER)) FROM json_each(coalesce(?3,'[]')) s JOIN memories m ON m.id=s.value
@@ -700,7 +702,7 @@ CONTEXT_JSON :: `WITH RECURSIVE query_grams(i,token) AS (
 ), past_messages AS MATERIALIZED (
  SELECT rowid AS id,substr(snippet(messages_fts,0,'','',char(8230),64),1,512) AS excerpt FROM messages_fts WHERE messages_fts MATCH ?2 ORDER BY rank LIMIT 4
 ), recent_messages AS (
- SELECT id FROM messages ORDER BY id DESC LIMIT 61
+ SELECT id FROM messages ORDER BY id DESC LIMIT CASE WHEN ?3 IS NULL THEN 61 ELSE 13 END
 ), referenced_messages AS MATERIALIZED (
  SELECT message_id AS id,5 AS priority FROM memory_sources WHERE memory_id IN (SELECT id FROM selected)
  UNION ALL ` + CONTINUITY_REFERENCES_SQL + `

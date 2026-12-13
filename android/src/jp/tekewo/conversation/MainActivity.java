@@ -371,27 +371,21 @@ public final class MainActivity extends ComponentActivity {
         }));
     }
 
-    private ChatRequest selectedRequest() throws Exception {
-        String preference = connection.modelPreference();
-        String selected = getPreferences(MODE_PRIVATE).getString(preference, "");
+    private List<ChatRequest.Model> modelCatalog() throws Exception {
         List<ChatRequest.Model> models = availableModels;
         if (models == null) availableModels = models = connection.listModels();
         if (models.isEmpty()) throw new java.io.IOException("利用できるモデルがありません。接続状態を確認してください。");
-        ChatRequest.Model model = models.get(0);
-        for (ChatRequest.Model candidate : models) if (candidate.slug.equals(selected)) { model = candidate; break; }
-        ChatRequest request = savedRequest(model);
-        android.content.SharedPreferences.Editor settings = getPreferences(MODE_PRIVATE).edit().putString(preference, model.slug);
-        if (!connection.usesApi()) settings.putString("reasoning_effort:" + model.slug, request.effort)
-                .putBoolean("fast_mode:" + model.slug, request.fast);
-        settings.apply();
-        return request;
+        return models;
     }
 
-    private ChatRequest savedRequest(ChatRequest.Model model) {
-        String effort = getPreferences(MODE_PRIVATE).getString("reasoning_effort:" + model.slug, "");
-        if (!model.efforts.contains(effort)) effort = "";
-        boolean fast = model.supportsFast && getPreferences(MODE_PRIVATE).getBoolean("fast_mode:" + model.slug, false);
-        return new ChatRequest(model, effort, fast);
+    private ChatRequest selectedRequest() throws Exception {
+        String preference = connection.modelPreference();
+        String selected = connection.modelSettings.getString(preference, "");
+        List<ChatRequest.Model> models = modelCatalog();
+        ChatRequest.Model model = ChatRequest.findModel(models, selected);
+        if (model == null) model = models.get(0);
+        if (!model.slug.equals(selected)) connection.modelSettings.edit().putString(preference, model.slug).apply();
+        return connection.savedRequest(model, false);
     }
 
     private void showAttachments() {
@@ -588,7 +582,7 @@ public final class MainActivity extends ComponentActivity {
                 : "ProなどのAPI特典を使う", 5, this::showOpenAiSettings));
         panel.rows.add(entry("OpenAI互換API", connection.usesApi() && !connection.usesOpenAi() ? "使用中 · " + connection.compatibleUrl()
                 : "ローカルモデルや外部APIに接続", 5, this::showCompatibleSettings));
-        panel.rows.add(section("会話と画像", entry("モデルと応答", connection.usesApi() ? "モデル" : "モデル・Effort・Fast", 0, this::showResponseSettings)));
+        panel.rows.add(section("会話と画像", entry("モデルと応答", "会話と記憶整理のモデル", 0, this::showResponseSettings)));
         panel.rows.add(section("会話と画像", entry("画像生成API", "画像生成だけに使う有料API", 3, this::showImageApiSettings)));
         panel.rows.add(section("会話と画像", entry("人物から話しかける", "自発メッセージ・通知", -1, this::showInitiativeSettings)));
         panel.rows.add(section("読みやすさ", entry("表示設定", "文字サイズ・メッセージの間隔", 4, this::showDisplaySettings)));
@@ -636,7 +630,7 @@ public final class MainActivity extends ComponentActivity {
     private void showResponseSettings() {
         ComposeUi.Panel panel = page("モデルと応答", "response", false);
         panel.onResume = this::showResponseSettings;
-        panel.message = "会話と記憶の整理に使うモデルを選びます。変更できる項目はモデルによって異なります。";
+        panel.message = "会話用は返信と自発メッセージに、記憶整理用は会話の整理・過去の再整理・人物像の振り返りに使います。";
         if (connection.isReady()) addRequestSettings(panel);
         else panel.rows.add(entry("AIに接続", "接続後にモデルを選べます", 5, this::showConnection));
         compose.showPage(panel);
@@ -702,20 +696,38 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void addRequestSettings(ComposeUi.Panel panel) {
-        String slug = getPreferences(MODE_PRIVATE).getString(connection.modelPreference(), "");
-            String name = slug.isEmpty() ? "既定" : slug;
-            String effort = getPreferences(MODE_PRIVATE).getString("reasoning_effort:" + slug, "");
-            boolean fast = getPreferences(MODE_PRIVATE).getBoolean("fast_mode:" + slug, false);
-            List<ChatRequest.Model> models = availableModels;
-        if (connection.usesApi() && models != null && !models.isEmpty()) name = models.get(0).displayName;
-            if (models != null) for (ChatRequest.Model model : models) if (model.slug.equals(slug)) {
-                ChatRequest request = savedRequest(model);
-                name = model.displayName; effort = request.effort; fast = request.fast; break;
-            }
-            panel.rows.add(new ComposeUi.Row("モデル · " + name, this::showModels, 4));
-        if (connection.usesApi()) return;
-            panel.rows.add(new ComposeUi.Row("Effort · " + (effort.isEmpty() ? "既定" : effort), () -> showRequestOption(false), 4));
-            panel.rows.add(new ComposeUi.Row("Fast · " + (fast ? "On" : "Off"), () -> showRequestOption(true), 4));
+        String preference = connection.modelPreference();
+        android.content.SharedPreferences settings = connection.modelSettings;
+        String slug = settings.getString(preference, "");
+        String memory = settings.getString(ChatRequest.memoryPreference(preference), "");
+        List<ChatRequest.Model> models = availableModels;
+        ChatRequest.Model model = ChatRequest.findModel(models, slug);
+        if (model == null && models != null && !models.isEmpty()) model = models.get(0);
+        String name = model != null ? model.displayName : slug.isEmpty() ? "既定" : slug;
+        ChatRequest.Model pinned = ChatRequest.findModel(models, memory);
+        String memoryName = memory.isEmpty() ? "会話と同じ" : pinned != null ? pinned.displayName
+                : models == null ? memory : memory + "（利用不可・要変更）";
+        String conversationSlug = model == null ? slug : model.slug;
+        panel.rows.add(entry("会話用モデル", name, 4, () -> showModels(false)));
+        panel.rows.add(effortRow(false, model, conversationSlug));
+        panel.rows.add(entry("記憶整理用モデル", memoryName, 4, () -> showModels(true)));
+        panel.rows.add(effortRow(true, memory.isEmpty() ? model : pinned, memory.isEmpty() ? conversationSlug : memory));
+        if (!connection.usesApi()) {
+            boolean fast = model == null ? settings.getBoolean("fast_mode:" + slug, false) : connection.savedRequest(model, false).fast;
+            panel.rows.add(entry("Fast", fast ? "On" : "Off", 4, () -> showRequestOption(false, true)));
+        }
+    }
+
+    private ComposeUi.Row effortRow(boolean memory, ChatRequest.Model model, String slug) {
+        String effort = connection.savedEffort(slug, memory);
+        boolean unavailable = model == null && availableModels != null;
+        boolean unsupported = model != null && model.efforts.isEmpty();
+        String value = unavailable ? "モデルを選び直してください" : unsupported ? "このモデルでは変更できません"
+                : effort.isEmpty() || (model != null && !model.efforts.contains(effort)) ? "既定" : effort;
+        ComposeUi.Row row = entry(memory ? "記憶整理用Effort" : "会話用Effort", value, 4,
+                () -> showRequestOption(memory, false));
+        row.enabled = !unavailable && !unsupported;
+        return row;
     }
 
     private void showOpenAiSettings() {
@@ -829,50 +841,65 @@ public final class MainActivity extends ComponentActivity {
         compose.show(panel);
     }
 
-    private void showModels() {
+    private void showModels(boolean memory) {
         if (busy) return;
         final int version = compose.getPageVersion();
         worker.execute(() -> {
             try {
                 List<ChatRequest.Model> models = connection.listModels();
-                availableModels = models;
-                String[] names = new String[models.size()];
-                for (int i = 0; i < names.length; ++i) names[i] = models.get(i).displayName;
-                String selected = selectedRequest().model.slug;
-                int checked = 0;
-                for (int i = 0; i < models.size(); i++) if (models.get(i).slug.equals(selected)) checked = i;
-                final int selectedIndex = checked;
                 ui(() -> {
                     if (busy || !connection.isReady() || version != compose.getPageVersion()) return;
-                    ComposeUi.Panel panel = new ComposeUi.Panel("モデル · " + connection.providerLabel());
-                    panel.choices = true;
-                    panel.onDismiss = this::refreshResponseSettings;
-                    for (int i = 0; i < models.size(); i++) {
-                        final int index = i;
-                        ComposeUi.Row row = new ComposeUi.Row(names[i], () -> {
-                            if (busy) return;
-                            getPreferences(MODE_PRIVATE).edit().putString(connection.modelPreference(), models.get(index).slug).apply();
-                            refreshResponseSettings();
-                        });
-                        row.checked = i == selectedIndex; panel.rows.add(row);
-                    }
-                    compose.show(panel);
+                    showModelChoices(memory, models);
                 });
 
             } catch (Exception error) { ui(() -> { if (version == compose.getPageVersion()) showError(safeError(error)); }); }
         });
     }
 
-    private void showRequestOption(boolean fast) {
+    void showModelChoices(boolean memory, List<ChatRequest.Model> models) {
+        availableModels = models;
+        String preference = connection.modelPreference();
+        String key = memory ? ChatRequest.memoryPreference(preference) : preference;
+        String selected = connection.modelSettings.getString(key, "");
+        ComposeUi.Panel panel = new ComposeUi.Panel((memory ? "記憶整理用モデル" : "会話用モデル") + " · " + connection.providerLabel());
+        panel.choices = true;
+        panel.onDismiss = this::refreshResponseSettings;
+        if (memory) {
+            if (!selected.isEmpty() && ChatRequest.findModel(models, selected) == null)
+                panel.message = "選択中の " + selected + " は利用できません。選び直すと記憶整理を再開します。";
+            panel.rows.add(modelChoice("会話と同じ", key, "", selected, true));
+        } else if (!models.isEmpty() && ChatRequest.findModel(models, selected) == null) {
+            selected = models.get(0).slug;
+        }
+        for (ChatRequest.Model model : models)
+            panel.rows.add(modelChoice(model.displayName, key, model.slug, selected, memory));
+        compose.show(panel);
+    }
+
+    private ComposeUi.Row modelChoice(String label, String key, String slug, String selected, boolean memory) {
+        ComposeUi.Row row = new ComposeUi.Row(label, () -> {
+            if (busy) return;
+            connection.modelSettings.edit().putString(key, slug).apply();
+            refreshResponseSettings();
+            if (memory && !slug.equals(selected)) queueMemories(true);
+        });
+        row.checked = slug.equals(selected);
+        return row;
+    }
+
+    private void showRequestOption(boolean memory, boolean fast) {
         if (busy) return;
         final int version = compose.getPageVersion();
         worker.execute(() -> {
             try {
-                ChatRequest request = selectedRequest();
+                ChatRequest request = memory ? connection.memoryRequest(modelCatalog()) : selectedRequest();
                 ChatRequest.Model model = request.model;
+                String key = fast ? "fast_mode:" + model.slug
+                        : ChatRequest.effortPreference(connection.modelPreference(), memory, model.slug);
                 ui(() -> {
-                    if (busy || !connection.hasSession() || version != compose.getPageVersion()) return;
-                    ComposeUi.Panel panel = new ComposeUi.Panel((fast ? "Fast" : "Effort") + " · " + model.displayName);
+                    if (busy || !connection.isReady() || version != compose.getPageVersion()) return;
+                    String title = fast ? "Fast" : memory ? "記憶整理用Effort" : "会話用Effort";
+                    ComposeUi.Panel panel = new ComposeUi.Panel(title + " · " + model.displayName);
                     panel.choices = true;
                     panel.onDismiss = this::refreshResponseSettings;
                     if (fast ? !model.supportsFast : model.efforts.isEmpty()) {
@@ -886,8 +913,8 @@ public final class MainActivity extends ComponentActivity {
                             String label = values.get(i).isEmpty() ? "既定（モデルに任せる）" : values.get(i);
                             ComposeUi.Row row = new ComposeUi.Row(label, () -> {
                                 if (busy) return;
-                                if (fast) getPreferences(MODE_PRIVATE).edit().putBoolean("fast_mode:" + model.slug, index == 1).apply();
-                                else getPreferences(MODE_PRIVATE).edit().putString("reasoning_effort:" + model.slug, values.get(index)).apply();
+                                if (fast) connection.modelSettings.edit().putBoolean(key, index == 1).apply();
+                                else connection.modelSettings.edit().putString(key, values.get(index)).apply();
                                 refreshResponseSettings();
                             });
                             row.checked = fast ? (request.fast ? i == 1 : i == 0) : values.get(i).equals(request.effort);

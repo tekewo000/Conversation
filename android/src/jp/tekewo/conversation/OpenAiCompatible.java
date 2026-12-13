@@ -9,6 +9,8 @@ import java.io.InputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -79,10 +81,10 @@ final class OpenAiCompatible {
     }
 
     List<ChatRequest.Model> availableModels(JSONObject catalog) throws IOException, JSONException {
-        List<ChatRequest.Model> result = models(catalog);
+        List<ChatRequest.Model> result = models(catalog, official);
         if (!official) return result;
         // /models also lists image, audio, embedding, Codex and other specialized endpoints.
-        result.removeIf(model -> !model.slug.matches("gpt-[5-9](?:[.][0-9]+)?(?:-mini|-nano|-terra|-sol|-astra)?"));
+        result.removeIf(model -> !model.slug.matches("gpt-[5-9](?:[.][0-9]+)?(?:-mini|-nano|-terra|-sol|-astra|-luna)?"));
         if (result.isEmpty()) throw new IOException("このプロジェクトに対応する会話モデルがありません。");
         result.sort(java.util.Comparator.comparingInt(model -> priority(model.slug)));
         return result;
@@ -109,14 +111,49 @@ final class OpenAiCompatible {
     }
 
     static List<ChatRequest.Model> models(JSONObject catalog) throws IOException, JSONException {
+        return models(catalog, false);
+    }
+
+    // OpenAI's /models provides IDs. Only offer documented levels for known Responses models.
+    private static List<String> officialEfforts(String id) {
+        switch (id) {
+            case "gpt-6.3-astra": case "gpt-6.2-astra": case "gpt-6-astra":
+            case "gpt-6.2-sol": case "gpt-6.1-sol":
+                return Arrays.asList("low", "medium", "high", "xhigh", "max");
+            case "gpt-6.1-terra": case "gpt-6-luna": case "gpt-6-sol":
+            case "gpt-5.6": case "gpt-5.6-sol": case "gpt-5.6-terra": case "gpt-5.6-luna":
+                return Arrays.asList("none", "low", "medium", "high", "xhigh", "max");
+            case "gpt-5.5": case "gpt-5.4": case "gpt-5.4-mini": case "gpt-5.4-nano": case "gpt-5.2":
+                return Arrays.asList("none", "low", "medium", "high", "xhigh");
+            case "gpt-5.1":
+                return Arrays.asList("none", "low", "medium", "high");
+            default:
+                return Collections.emptyList();
+        }
+    }
+
+    private static List<String> advertisedEfforts(JSONObject entry) {
+        JSONArray levels = entry.optJSONArray("supported_reasoning_levels");
+        if (levels == null) return Collections.emptyList();
+        List<String> result = new ArrayList<>();
+        for (int i = 0; i < levels.length(); i++) {
+            Object level = levels.opt(i);
+            String value = level instanceof JSONObject ? ((JSONObject)level).optString("effort", "")
+                    : level instanceof String ? (String)level : "";
+            if (value.matches("none|minimal|low|medium|high|xhigh|max") && !result.contains(value)) result.add(value);
+        }
+        return result;
+    }
+
+    private static List<ChatRequest.Model> models(JSONObject catalog, boolean official) throws IOException, JSONException {
         JSONArray data = catalog.getJSONArray("data");
         List<ChatRequest.Model> models = new ArrayList<>();
         for (int i = 0; i < data.length(); i++) {
             JSONObject entry = data.optJSONObject(i);
             if (entry == null || !(entry.opt("id") instanceof String)) continue;
             String id = entry.getString("id");
-            if (!id.trim().isEmpty()) models.add(new ChatRequest.Model(new JSONObject().put("slug", id)
-                    .put("display_name", id).put("text_only", textOnly(entry.optJSONObject("architecture")))));
+            if (!id.trim().isEmpty()) models.add(new ChatRequest.Model(id, textOnly(entry.optJSONObject("architecture")),
+                    official ? officialEfforts(id) : advertisedEfforts(entry)));
         }
         if (models.isEmpty()) throw new IOException("接続先に利用できるモデルがありません。");
         return models;
@@ -128,8 +165,7 @@ final class OpenAiCompatible {
     }
 
     static JSONObject body(ChatRequest request, String instructions, JSONArray input) throws IOException, JSONException {
-        if (request.model == null || request.model.slug.isEmpty() || input == null || input.length() == 0)
-            throw new IOException("モデルとメッセージを指定してください。");
+        request.validate(input);
         JSONArray messages = new JSONArray();
         if (instructions != null && !instructions.isEmpty())
             messages.put(new JSONObject().put("role", "system").put("content", instructions));
@@ -139,7 +175,9 @@ final class OpenAiCompatible {
             if (content instanceof JSONArray) content = parts((JSONArray)content);
             messages.put(new JSONObject().put("role", item.getString("role")).put("content", content));
         }
-        return new JSONObject().put("model", request.model.slug).put("messages", messages).put("stream", true);
+        JSONObject body = new JSONObject().put("model", request.model.slug).put("messages", messages).put("stream", true);
+        if (!request.effort.isEmpty()) body.put("reasoning_effort", request.effort);
+        return body;
     }
 
     private static Object parts(JSONArray input) throws IOException, JSONException {

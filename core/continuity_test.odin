@@ -464,4 +464,5 @@ continuity_active_original_precedes_newer_episode_context :: proc(t: ^testing.T)
  assert(conversation_apply_job(5,state),string(conversation_error()))
  output:=string(conversation_context("二つ目"))
  testing.expect(t,strings.contains(output,"候補の条件は土曜の金沢。"),"The oldest active thread's direct source must outrank newer episodes and surrounding messages.")
+ testing.expect(t,strings.contains(string(conversation_context_semantic("二つ目","[]")),"候補の条件は土曜の金沢。"),"Reply context must retain active thread evidence outside its recent window.")
 }

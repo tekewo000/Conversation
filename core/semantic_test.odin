@@ -28,6 +28,8 @@ semantic_candidates_join_sourced_context_and_reject_invalid_ids :: proc(t: ^test
  result:=string(conversation_context_semantic("downpour","[1]"))
  testing.expect(t,strings.contains(result,"激しい雨なら家で過ごす\",\"scope"))
  testing.expect(t,strings.contains(result,`"source_ids":[1]`))
+ testing.expect(t,!strings.contains(result,"ケーキを焼く"),"A match should not pull in unrelated recent memories.")
+ testing.expect(t,strings.contains(string(conversation_context_semantic("downpour","[]")),`"memories":[]`))
  for invalid in ([]cstring{"null","{}","[0]","[-1]","[1.5]","[true]","[1,1]","[\"1\"]"}) {
   testing.expect(t,conversation_context_semantic("downpour",invalid)==nil)
  }

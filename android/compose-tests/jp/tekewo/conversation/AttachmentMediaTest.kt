@@ -159,6 +159,15 @@ class AttachmentMediaTest {
         InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
             "screencap -p /data/local/tmp/conversation-attachments.png").use { java.io.FileInputStream(it.fileDescriptor).readBytes() }
     }
+    @Test fun quotedAttachmentInReferenceDoesNotReadTheOldFile() {
+        val link = "![古い写真](attachment:" + "a".repeat(64) + ".png)"
+        val data = ChatSession.REFERENCE_HEADER + JSONObject().put("quotes", JSONArray().put(link))
+        val turns = JSONArray().put(JSONObject().put("role", "user").put("content", data))
+            .put(JSONObject().put("role", "user").put("content", "おはよう"))
+        val prepared = AttachmentMedia.input(person, turns)
+        assertEquals(data, prepared.getJSONObject(0).getString("content"))
+    }
+
     @Test fun allFourCurrentPdfAttachmentsAreIncluded() {
         val refs = (1..4).map { index ->
             AttachmentFiles.save(person, "$index.pdf", "pdf", ByteArrayInputStream("%PDF-1.4\nfixture $index".toByteArray()))
