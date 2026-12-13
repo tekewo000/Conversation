@@ -88,6 +88,41 @@ class MainActivityComposeTest {
         org.junit.Assert.assertArrayEquals(key,(context.applicationContext as ConversationApplication).get(after.directory,false))
     }
 
+    @Test fun openAiKeyIsEncryptedAndRemovedOnSwitch() {
+        val alias = "test-api-${UUID.randomUUID()}"
+        val store = ConnectionStore(context, alias)
+        val key = "sk-proj-synthetic_test_key_only"
+        try {
+            val api = OpenAiCompatible.openAi(key)
+            val custom = OpenAiCompatible("https://models.example", "custom")
+            store.save(OpenAiCompatible.Routes(api, custom).save())
+            val file = java.io.File(context.noBackupFilesDir, "$alias-connection.v1")
+            assertTrue(!file.readText().contains(key))
+            val restored = OpenAiCompatible.Routes.load(ConnectionStore(context, alias).load())
+            assertEquals("https://api.openai.com/v1/responses", restored.active.endpoint())
+            assertEquals(key, restored.active.apiKey)
+            assertEquals("custom", restored.custom.apiKey)
+            store.save(OpenAiCompatible.Routes(null, restored.custom).save())
+            assertTrue(!store.load().has("openai_key"))
+        } finally { store.delete() }
+    }
+
+    @Test fun openAiCreditsSetupRequiresOnlyAValidKey() {
+        createManagementPerson()
+        compose.onNodeWithContentDescription("メニュー").performClick()
+        compose.onNodeWithText("設定").performClick()
+        compose.onNodeWithText("OpenAI API").performClick()
+        compose.onNodeWithText("APIのURL（HTTPS）").assertDoesNotExist()
+        compose.onNodeWithText("APIキーを作成").assertExists()
+        compose.onNodeWithText("クレジット残高を確認").assertExists()
+        compose.onNodeWithContentDescription("OpenAI APIキー").performTextInput("invalid")
+        compose.onNodeWithText("接続して使う").performClick()
+        compose.onNodeWithText("OpenAI APIキーの形式を確認してください。").assertExists()
+        compose.onNodeWithText("キャンセル").performClick()
+        compose.onNodeWithText("OpenAI互換API").performClick()
+        compose.onNodeWithContentDescription("APIのURL（HTTPS）").assertExists()
+    }
+
     private fun openConnectionPage(): ComposeUi {
         compose.onNodeWithContentDescription("メニュー").performClick()
         compose.onNodeWithText("設定").performClick()
@@ -117,7 +152,8 @@ class MainActivityComposeTest {
             compose.onNodeWithText("Continue with ChatGPT").assertExists()
             completeSyntheticSignIn(null, page.pageVersion)
             compose.onNodeWithText("Continue with ChatGPT").assertDoesNotExist()
-            compose.onNodeWithText("ログアウト").assertExists()
+            compose.onNodeWithText("ログアウト", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("ログアウト").assertIsEnabled()
         } finally { preferences.edit().putBoolean("plan_welcome", welcome).commit() }
     }
 

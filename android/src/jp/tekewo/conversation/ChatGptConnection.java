@@ -40,7 +40,7 @@ public final class ChatGptConnection {
     private static final String AUTHORIZE = ISSUER + "/api/accounts/authorize";
     private static final String TOKEN = ISSUER + "/api/accounts/oauth/token";
     private static final String JWKS = ISSUER + "/.well-known/jwks.json";
-    private static final String RESOURCE = "https://api.openai.com/v1";
+    private static final String RESOURCE = OpenAiCompatible.OPENAI_BASE;
     private static final String SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
     private static final ScheduledThreadPoolExecutor TIMEOUTS = new ScheduledThreadPoolExecutor(1, work -> {
         Thread thread = new Thread(work, "ChatGPT timeouts"); thread.setDaemon(true); return thread;
@@ -56,8 +56,7 @@ public final class ChatGptConnection {
     private static final Object operationLock = new Object();
     private static volatile int routeVersion;
     private volatile int selectedRouteVersion;
-    private volatile OpenAiCompatible compatible;
-    private volatile boolean useCompatible;
+    private volatile OpenAiCompatible.Routes routes = new OpenAiCompatible.Routes(null, null);
     private volatile boolean compatibleStorageError;
     private final HttpRequestPool requests = new HttpRequestPool(), replyRequests = new HttpRequestPool();
     private final AtomicBoolean signingIn = new AtomicBoolean();
@@ -96,10 +95,7 @@ public final class ChatGptConnection {
         synchronized (operationLock) {
         selectedRouteVersion = routeVersion;
         try {
-            JSONObject config = compatibleStore.load();
-            if (!config.optString("base_url").isEmpty())
-                compatible = new OpenAiCompatible(config.getString("base_url"), config.optString("api_key"));
-            useCompatible = config.optBoolean("active");
+            routes = OpenAiCompatible.Routes.load(compatibleStore.load());
         } catch (Exception error) {
             compatibleStorageError = true;
         }
@@ -122,37 +118,36 @@ public final class ChatGptConnection {
     }
 
     boolean isReady() {
-        return !compatibleStorageError && (useCompatible ? compatible != null : hasSession());
+        return !compatibleStorageError && (usesApi() || hasSession());
     }
 
-    boolean usesCompatible() { return useCompatible; }
+    boolean usesApi() { return routes.active != null; }
+    boolean usesOpenAi() {
+        OpenAiCompatible config = routes.active;
+        return config != null && config.official;
+    }
     boolean compatibleSettingsUnreadable() { return compatibleStorageError; }
-    String providerLabel() { return useCompatible ? "OpenAI互換API" : "ChatGPT"; }
-    String modelPreference() { return useCompatible ? "compatible_model_slug" : "model_slug"; }
+    String providerLabel() {
+        OpenAiCompatible config = routes.active;
+        return config == null ? "ChatGPT" : config.label();
+    }
+    String modelPreference() {
+        return usesOpenAi() ? "openai_model_slug" : usesApi() ? "compatible_model_slug" : "model_slug";
+    }
     String compatibleUrl() {
-        OpenAiCompatible config = compatible;
+        OpenAiCompatible config = routes.custom;
         return config == null ? "" : config.baseUrl;
     }
 
-    void saveCompatible(OpenAiCompatible config) throws IOException {
-        saveRoute(config, true);
-    }
-
-    void selectChatGpt() throws IOException {
-        saveRoute(compatible, false);
-    }
-
-    private void saveRoute(OpenAiCompatible config, boolean active) throws IOException {
+    void saveRoute(OpenAiCompatible config) throws IOException {
         synchronized (operationLock) {
+            OpenAiCompatible.Routes next = new OpenAiCompatible.Routes(config, routes.custom);
             try {
-                JSONObject value = new JSONObject().put("active", active);
-                if (config != null) value.put("base_url", config.baseUrl).put("api_key", config.apiKey);
-                compatibleStore.save(value);
+                compatibleStore.save(next.save());
             } catch (org.json.JSONException error) {
-                throw new SafeFailure("互換APIの設定を保存できませんでした。");
+                throw new SafeFailure("会話用APIの設定を保存できませんでした。");
             }
-            compatible = config;
-            useCompatible = active;
+            routes = next;
             compatibleStorageError = false;
             selectedRouteVersion = ++routeVersion;
         }
@@ -160,7 +155,7 @@ public final class ChatGptConnection {
 
     private void checkRoute(int version) throws IOException {
         if (version != routeVersion) throw new SafeFailure("AIの接続先が変更されました。");
-        if (compatibleStorageError) throw new SafeFailure("互換APIの設定を読み込めません。設定画面から接続先を選び直してください。");
+        if (compatibleStorageError) throw new SafeFailure("会話用APIの設定を読み込めません。設定画面から接続先を選び直してください。");
     }
 
     public String accountLabel() {
@@ -300,8 +295,7 @@ public final class ChatGptConnection {
         String token;
         synchronized (operationLock) {
             checkRoute(version);
-            config = useCompatible ? compatible : null;
-            if (useCompatible && config == null) throw new SafeFailure("互換APIの接続先を設定してください。");
+            config = routes.active;
             token = config == null ? accessToken(attempt) : "";
         }
         if (config != null) {
@@ -340,17 +334,18 @@ public final class ChatGptConnection {
             final HttpURLConnection bound = connection;
             timeout = TIMEOUTS.schedule(bound::disconnect, 30, TimeUnit.SECONDS);
             int status = connection.getResponseCode();
-            if (status != 200) throw compatibleFailure(connection, status);
+            if (status != 200) throw compatibleFailure(config, connection, status);
             try (InputStream input = connection.getInputStream()) {
-                List<ChatRequest.Model> result = OpenAiCompatible.models(SseReader.readObject(input));
+                JSONObject catalog = SseReader.readObject(input);
                 checked(attempt);
-                return result;
+                try { return config.availableModels(catalog); }
+                catch (IOException error) { throw new SafeFailure(error.getMessage()); }
             }
         } catch (HttpFailure | SafeFailure error) { throw error; }
         catch (org.json.JSONException | SseReader.StreamFailure error) {
-            throw new SafeFailure("互換APIのモデル一覧を読み取れませんでした。APIのURLを確認してください。");
+            throw new SafeFailure(config.label() + "のモデル一覧を読み取れませんでした。");
         } catch (IOException error) {
-            throw new SafeFailure("互換APIに接続できませんでした。ネットワークとURLを確認してください。");
+            throw new SafeFailure(config.label() + "に接続できませんでした。ネットワークと接続先を確認してください。");
         } finally {
             if (timeout != null) timeout.cancel(false);
             requests.finish(connection);
@@ -373,19 +368,19 @@ public final class ChatGptConnection {
         String token;
         synchronized (operationLock) {
             checkRoute(version);
-            config = useCompatible ? compatible : null;
-            if (useCompatible && config == null) throw new SafeFailure("互換APIの接続先を設定してください。");
+            config = routes.active;
             token = config == null ? accessToken(attempt) : "";
         }
         HttpURLConnection connection = null;
         ScheduledFuture<?> timeout = null;
         AtomicBoolean timedOut = new AtomicBoolean();
         try {
-            JSONObject body = config == null ? request.body(instructions, input) : OpenAiCompatible.body(request, instructions, input);
+            boolean responses = config == null || config.official;
+            JSONObject body = responses ? request.body(instructions, input) : OpenAiCompatible.body(request, instructions, input);
             byte[] encoded = body.toString().getBytes(StandardCharsets.UTF_8);
             if (encoded.length > 16 * 1024 * 1024) throw new SafeFailure("送信内容が大きすぎます。添付ファイルを減らしてください。");
             connection = config == null ? open(RESOURCE + "/responses", "POST", token, attempt)
-                    : open(new URL(config.baseUrl + "/chat/completions"), "POST", config.apiKey, attempt);
+                    : open(new URL(config.endpoint()), "POST", config.apiKey, attempt);
             if (background || config != null) connection.setReadTimeout(timeoutSeconds * 1000);
             if (!background) replyRequests.register(connection, replyAttempt);
             connection.setRequestProperty("Content-Type", "application/json");
@@ -396,7 +391,7 @@ public final class ChatGptConnection {
             checkRoute(version);
             try (OutputStream output = connection.getOutputStream()) { output.write(encoded); }
             int status = connection.getResponseCode();
-            if (status != 200) throw config == null ? httpFailure(connection, status) : compatibleFailure(connection, status);
+            if (status != 200) throw config == null ? httpFailure(connection, status) : compatibleFailure(config, connection, status);
             String contentType = connection.getContentType();
             android.util.Log.i("ConversationApi", "Response status=" + status + " contentType=" + contentType);
             try (InputStream stream = connection.getInputStream()) {
@@ -405,7 +400,7 @@ public final class ChatGptConnection {
                         onDelta.accept(value);
                 };
                 // Subscription responses can omit Content-Type; the parser still requires verified completion.
-                String result = config == null ? SseReader.readAuto(stream, delta) : OpenAiCompatible.read(stream, delta);
+                String result = responses ? SseReader.readAuto(stream, delta) : OpenAiCompatible.read(stream, delta);
                 checked(attempt);
                 checkRoute(version);
                 if (!background && !replyRequests.isCurrent(replyAttempt)) throw new SafeFailure("処理をキャンセルしました。");
@@ -413,12 +408,12 @@ public final class ChatGptConnection {
             }
         } catch (HttpFailure e) { if (config == null) handleUnauthorized(e, attempt, token); throw e; }
         catch (IOException e) {
-            String name = config == null ? "ChatGPT" : "互換API";
+            String name = config == null ? "ChatGPT" : config.label();
             if (timedOut.get()) throw new SafeFailure(name + " の応答が " + timeoutSeconds + " 秒以内に完了しませんでした。");
             if (e instanceof java.net.SocketTimeoutException) throw new SafeFailure(name + " との通信が待ち時間の上限に達しました。");
             throw sanitized(e);
         }
-        catch (Exception e) { throw new SafeFailure((config == null ? "ChatGPT" : "互換API") + " に接続できませんでした。接続状態を確認してください。"); }
+        catch (Exception e) { throw new SafeFailure((config == null ? "ChatGPT" : config.label()) + " に接続できませんでした。接続状態を確認してください。"); }
         finally {
             if (timeout != null) timeout.cancel(false);
             requests.finish(connection);
@@ -619,20 +614,19 @@ public final class ChatGptConnection {
         } catch (IOException | RuntimeException error) { requests.finish(connection); throw error; }
     }
 
-    private HttpFailure compatibleFailure(HttpURLConnection connection, int status) {
+    private HttpFailure compatibleFailure(OpenAiCompatible config, HttpURLConnection connection, int status) {
         boolean tooLarge = status == 413;
+        String code = "";
         try (InputStream stream = connection.getErrorStream()) {
             if (stream != null) {
                 JSONObject error = new JSONObject(readBounded(stream, 65536)).optJSONObject("error");
-                if (error != null) tooLarge |= OpenAiCompatible.inputTooLarge(error);
+                if (error != null) {
+                    tooLarge |= OpenAiCompatible.inputTooLarge(error);
+                    code = error.optString("code");
+                }
             }
         } catch (Exception ignored) {}
-        String message;
-        if (status == 401 || status == 403) message = "互換APIの認証に失敗しました。APIキーを確認してください。";
-        else if (tooLarge) message = "互換APIが入力サイズ超過と応答しました。";
-        else if (status == 404) message = "互換APIのURLまたはモデルが見つかりません。";
-        else message = "互換APIが要求を受け付けませんでした（HTTP " + status + "）。";
-        return new HttpFailure(message, status, false, tooLarge);
+        return new HttpFailure(config.failureMessage(status, code, tooLarge), status, false, tooLarge);
     }
 
     private HttpFailure httpFailure(HttpURLConnection connection, int status) {

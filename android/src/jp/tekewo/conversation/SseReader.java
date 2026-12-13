@@ -144,12 +144,13 @@ final class SseReader {
                 JSONObject error = response == null ? event.optJSONObject("error") : response.optJSONObject("error");
                 String code = error == null ? event.optString("code") : error.optString("code");
                 if (code.startsWith("subscription_sharing_usage_")) throw new StreamFailure("ChatGPT の利用上限に達したか、現在利用できません。ChatGPT の使用状況を確認してください。");
-                if ("context_length_exceeded".equals(code)) throw new StreamFailure("ChatGPT が入力サイズ超過と応答しました。", true);
-                throw new StreamFailure("ChatGPT が応答を完了できませんでした。時間をおいてお試しください。");
+                if (OpenAiCompatible.creditError(code)) throw new StreamFailure(OpenAiCompatible.CREDIT_ERROR);
+                if ("context_length_exceeded".equals(code)) throw new StreamFailure("入力サイズの上限を超えました。", true);
+                throw new StreamFailure("応答が完了しませんでした。時間をおいてお試しください。");
             } else if ("response.incomplete".equals(type)) throw new StreamFailure("応答が途中で終了しました。もう一度送信してください。");
             return null;
         } catch (IOException e) { throw e; }
-        catch (Exception e) { throw new StreamFailure("ChatGPT の応答を読み取れませんでした。"); }
+        catch (Exception e) { throw new StreamFailure("応答を読み取れませんでした。"); }
     }
 
     private static String line(PushbackReader reader) throws IOException {

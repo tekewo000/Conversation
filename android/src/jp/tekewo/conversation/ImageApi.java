@@ -7,7 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.concurrent.*;
 
-/** Only explicit image generation uses this API-key client; chat stays on the subscription client. */
+/** Explicit image generation uses credentials independent of the chat provider. */
 final class ImageApi {
     static final String DEFAULT_MODEL = "gpt-image-2.5-flare";
     private static final int RESPONSE_LIMIT = 16 * 1024 * 1024;
@@ -20,8 +20,7 @@ final class ImageApi {
     int generation() { return requests.generation(); }
 
     static void validateKey(String key) throws IOException {
-        if (key == null || key.length() < 20 || key.length() > 4096 || !key.matches("sk-[A-Za-z0-9_-]+"))
-            throw new IOException("OpenAI APIキーの形式を確認してください。");
+        OpenAiCompatible.validateOpenAiKey(key);
     }
     static JSONObject body(String prompt, String model) throws Exception {
         if (prompt == null || prompt.trim().isEmpty() || prompt.getBytes(StandardCharsets.UTF_8).length > 65536)

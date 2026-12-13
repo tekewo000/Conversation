@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 
 public final class OpenAiCompatibleTest {
     public static void main(String[] args) throws Exception {
+        officialApi();
         assert new OpenAiCompatible(" https://models.example/ ", "").baseUrl.equals("https://models.example/v1");
         assert new OpenAiCompatible("https://models.example:8443/api/", "secret").baseUrl.equals("https://models.example:8443/api");
         invalid(() -> new OpenAiCompatible("https://user:secret@models.example", ""));
@@ -46,6 +47,48 @@ public final class OpenAiCompatibleTest {
             throw new AssertionError("Expected a context limit");
         } catch (SseReader.StreamFailure error) { assert error.inputTooLarge; }
         System.out.println("PASS: OpenAI-compatible endpoint, request and response handling");
+    }
+
+    private static void officialApi() throws Exception {
+        invalid(() -> OpenAiCompatible.openAi(""));
+        invalid(() -> OpenAiCompatible.openAi("not-a-project-key"));
+        String key = "sk-proj-synthetic_key_for_local_test_only";
+        OpenAiCompatible api = OpenAiCompatible.openAi(" " + key + "\n");
+        assert api.apiKey.equals(key) && api.official;
+        assert api.endpoint().equals("https://api.openai.com/v1/responses");
+        JSONObject legacy = new JSONObject().put("active", true).put("base_url", "https://models.example/v1")
+                .put("api_key", "custom-only");
+        OpenAiCompatible.Routes old = OpenAiCompatible.Routes.load(legacy);
+        assert old.active == old.custom && !old.active.official;
+        assert old.active.endpoint().equals("https://models.example/v1/chat/completions");
+        JSONObject saved = new OpenAiCompatible.Routes(api, old.custom).save();
+        assert saved.getString("api_key").equals("custom-only") && !saved.getBoolean("active");
+        OpenAiCompatible.Routes restored = OpenAiCompatible.Routes.load(saved);
+        assert restored.active.apiKey.equals(key) && restored.active.endpoint().equals(api.endpoint());
+        assert restored.custom.apiKey.equals("custom-only");
+        JSONObject off = new OpenAiCompatible.Routes(null, restored.custom).save();
+        assert !off.has("openai_key") && OpenAiCompatible.Routes.load(off).active == null;
+        invalid(() -> OpenAiCompatible.Routes.load(saved.put("openai_key", "")));
+
+        JSONArray ids = new JSONArray();
+        for (String id : new String[]{"gpt-image-2", "text-embedding-3-small", "gpt-5-codex", "gpt-audio"})
+            ids.put(new JSONObject().put("id", id));
+        JSONObject catalog = new JSONObject().put("data", ids);
+        invalid(() -> api.availableModels(catalog));
+        ids.put(new JSONObject().put("id", "gpt-6.1-terra")).put(new JSONObject().put("id", "gpt-5.4-mini"));
+        java.util.List<ChatRequest.Model> models = api.availableModels(catalog);
+        assert models.size() == 2 && models.get(0).slug.equals("gpt-5.4-mini");
+        assert old.active.availableModels(catalog).size() == 6;
+        JSONObject body = new ChatRequest(models.get(0), "", false).body("test",
+                new JSONArray().put(new JSONObject().put("role", "user").put("content", "hello")));
+        assert !body.getBoolean("store") && body.getBoolean("stream") && body.has("input");
+        assert api.failureMessage(429, "credit_balance_exhausted", false).contains("残高");
+        assert !api.failureMessage(429, "rate_limit_exceeded", false).contains("残高");
+        assert !api.failureMessage(401, key, false).contains(key);
+        try {
+            SseReader.readAuto(bytes("data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"credit_balance_exhausted\"}}}\n\n"), ignored -> {});
+            throw new AssertionError("Expected a credit error");
+        } catch (SseReader.StreamFailure error) { assert error.getMessage().contains("残高"); }
     }
 
     private interface Action { void run() throws Exception; }

@@ -123,11 +123,32 @@ class ComposeUiTest {
         compose.onNodeWithContentDescription("送信").assertIsNotEnabled()
     }
 
+    @Test fun dialogueShowsTheLatestTurnAndHistoryPreservesTheDraft() {
+        compose.runOnUiThread {
+            install()
+            ui.enabled = true
+            ui.personName = "紬"
+            ui.draft = "雨の音"
+            ui.setMessages("""{"first":0,"total":3,"messages":[{"id":1,"role":"assistant","text":"窓ぎわでいい？"},{"id":2,"role":"user","text":"うん、ここがいい。"},{"id":3,"role":"assistant","text":"もう少しだけ、ここにいない？"}]}""")
+        }
+        compose.onNodeWithText("窓ぎわでいい？").assertDoesNotExist()
+        compose.onNodeWithText("もう少しだけ、ここにいない？").assertIsDisplayed()
+        compose.onNodeWithContentDescription("会話履歴").performClick()
+        compose.onNodeWithText("窓ぎわでいい？").assertIsDisplayed()
+        compose.onNodeWithText("うん、ここがいい。").assertIsDisplayed()
+        compose.onNodeWithContentDescription("会話に戻る").performClick()
+        compose.onNodeWithText("窓ぎわでいい？").assertDoesNotExist()
+        compose.onNodeWithContentDescription("メッセージ入力").assertTextEquals("雨の音")
+        compose.runOnIdle { assertEquals(listOf(-1), pages) }
+    }
+
     @Test fun sceneAndMetaNotesAreShownWithoutAnAssistantReplyOrTyping() {
         compose.runOnUiThread {
             install()
             ui.setMessages("""{"first":0,"total":2,"messages":[{"id":1,"role":"user","text":"雨が降り始めた","annotation":"scene"},{"id":2,"role":"user","text":"静かな雰囲気で進める","annotation":"meta"}]}""")
         }
+        compose.onNodeWithText("メタ · 返信なし").assertIsDisplayed()
+        compose.onNodeWithContentDescription("会話履歴").performClick()
         compose.onNodeWithText("情景 · 返信なし").assertIsDisplayed()
         compose.onNodeWithText("メタ · 返信なし").assertIsDisplayed()
         compose.onNodeWithText("雨が降り始めた").assertIsDisplayed()
@@ -183,6 +204,7 @@ class ComposeUiTest {
             ui.beginReply()
             ui.streaming = "受信中"
         }
+        compose.onNodeWithContentDescription("会話履歴").performClick()
         val list = compose.onNode(hasScrollToIndexAction())
         list.performScrollToIndex(1)
         val before = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
@@ -224,6 +246,7 @@ class ComposeUiTest {
             install()
             ui.setMessages("""{"first":0,"total":2,"messages":[{"id":1,"role":"user","text":"**ユーザーの太字** と `code`"},{"id":2,"role":"assistant","text":"## AIの見出し\n\n- 項目\n\n> 引用\n\n[リンク](https://example.com)\n\n```text\n**コードは原文**\n```"}]}""")
         }
+        compose.onNodeWithContentDescription("会話履歴").performClick()
         compose.waitUntil(5_000) {
             compose.onAllNodes(hasText("ユーザーの太字", substring = true)).fetchSemanticsNodes()
                 .any { it.config[SemanticsProperties.Text].any { text -> !text.text.contains("**") } }
@@ -276,6 +299,7 @@ class ComposeUiTest {
             ui.onIcon = Runnable { memoryOpens++ }
             ui.setMessages("""{"first":0,"total":4,"assistant_emotion":"ほっとして嬉しい","messages":[{"id":1,"role":"user","text":"試合が終わったよ"},{"id":2,"role":"assistant","text":"お疲れさま"},{"id":3,"role":"user","text":"ありがとう"},{"id":4,"role":"assistant","text":"一緒に喜べて嬉しいよ"}]}""")
         }
+        compose.onNodeWithContentDescription("会話履歴").performClick()
         val portraits = compose.onAllNodes(hasContentDescription("小春のプロフィールを見る"))
         assertEquals(2, portraits.fetchSemanticsNodes().size)
         portraits[0].assertIsDisplayed().performClick()
@@ -298,6 +322,7 @@ class ComposeUiTest {
             java.io.FileInputStream(it.fileDescriptor).readBytes()
         }
         compose.runOnUiThread { ui.beginReply() }
+        compose.onNodeWithContentDescription("会話履歴").performClick()
         val typing = compose.onNodeWithContentDescription("返答を入力中").assertIsDisplayed()
         assertTrue(feeling.fetchSemanticsNode().boundsInRoot.bottom <= typing.fetchSemanticsNode().boundsInRoot.top)
         compose.runOnUiThread {
@@ -589,6 +614,8 @@ class ComposeUiTest {
             ui.setMessages("""{"first":0,"total":1,"messages":[{"id":1,"role":"assistant","text":"こんにちは 😀\n二行目です。"}]}""")
             ui.streaming = "続きを考えています 🐈"
         }
+        compose.onNodeWithText("続きを考えています 🐈").assertIsDisplayed()
+        compose.onNodeWithContentDescription("会話履歴").performClick()
         compose.onNodeWithText("こんにちは 😀\n二行目です。")
             .assertIsDisplayed().assertTextEquals("こんにちは 😀\n二行目です。")
         compose.onNodeWithText("続きを考えています 🐈").assertIsDisplayed()
@@ -608,6 +635,7 @@ class ComposeUiTest {
             install()
             ui.setMessages(page(80))
         }
+        compose.onNodeWithContentDescription("会話履歴").performClick()
         compose.onNode(hasScrollToIndexAction())
             .performScrollToNode(hasText("以前の会話を読む"))
         compose.onNodeWithText("以前の会話を読む").performClick()

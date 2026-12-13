@@ -40,6 +40,11 @@ internal object ConversationIcons {
     val Play = strokeVector("ConversationPlay", 1.8f) {
         moveTo(8f, 5f); lineTo(19f, 12f); lineTo(8f, 19f); close()
     }
+    val History = strokeVector("ConversationHistory", 1.7f) {
+        moveTo(3f, 4f); lineTo(3f, 10f); lineTo(9f, 10f)
+        moveTo(3.3f, 10f); arcTo(9f, 9f, 0f, true, true, 4f, 16f)
+        moveTo(12f, 7f); lineTo(12f, 12f); lineTo(15.5f, 14f)
+    }
     val Menu = strokeVector("ConversationMenu", 1.8f) {
         moveTo(4f, 6f); lineTo(20f, 6f)
         moveTo(4f, 12f); lineTo(20f, 12f)

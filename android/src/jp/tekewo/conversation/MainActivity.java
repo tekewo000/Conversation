@@ -168,6 +168,7 @@ public final class MainActivity extends ComponentActivity {
         if (activePerson != null) compose.setGenerateImages(getPreferences(MODE_PRIVATE).getBoolean("image_mode_" + activePerson.id, false));
         compose.setPersonName(activePerson == null ? "" : activePerson.displayName);
         compose.setOnIcon(this::showProfile);
+        compose.setOnChoosePerson(this::showPeople);
         refreshPersonIcon();
         connection = new ChatGptConnection(this);
         imageCredentials = new ConnectionStore(this, "image-api");
@@ -380,7 +381,7 @@ public final class MainActivity extends ComponentActivity {
         for (ChatRequest.Model candidate : models) if (candidate.slug.equals(selected)) { model = candidate; break; }
         ChatRequest request = savedRequest(model);
         android.content.SharedPreferences.Editor settings = getPreferences(MODE_PRIVATE).edit().putString(preference, model.slug);
-        if (!connection.usesCompatible()) settings.putString("reasoning_effort:" + model.slug, request.effort)
+        if (!connection.usesApi()) settings.putString("reasoning_effort:" + model.slug, request.effort)
                 .putBoolean("fast_mode:" + model.slug, request.fast);
         settings.apply();
         return request;
@@ -446,7 +447,7 @@ public final class MainActivity extends ComponentActivity {
         worker.execute(() -> {
             AtomicBoolean replied = new AtomicBoolean();
             try {
-                ChatRequest compatibleRequest = !images && connection.usesCompatible() ? selectedRequest() : null;
+                ChatRequest compatibleRequest = !images && connection.usesApi() ? selectedRequest() : null;
                 if (compatibleRequest != null) AttachmentMedia.checkAttachments(text, compatibleRequest.model.textOnly);
                 final ChatRequest[] request = {compatibleRequest};
                 session.reply(text, persistUser, (instructions, turns, delta) -> {
@@ -497,7 +498,9 @@ public final class MainActivity extends ComponentActivity {
                     ComposeUi.Panel dialog = new ComposeUi.Panel("応答できませんでした");
                     dialog.message = detail + (saved.get() ? "\n送信済みの会話原文は保存されています。" : "");
                     dialog.rows.add(new ComposeUi.Row(detail.contains("利用上限") ? "利用状況を確認" : images ? "画像を再生成（有料）" : "再試行", () -> {
-                        if (detail.contains("利用上限")) openUsage(); else if (!busy) runReply(text, !saved.get(), images);
+                        if (detail.contains("利用上限")) {
+                            if (images || connection.usesOpenAi()) openApiBilling(); else openUsage();
+                        } else if (!busy) runReply(text, !saved.get(), images);
                     }));
                     compose.show(dialog);
 
@@ -522,6 +525,10 @@ public final class MainActivity extends ComponentActivity {
 
     private void openUsage() {
         startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://chatgpt.com/settings/usage")));
+    }
+
+    private void openApiBilling() {
+        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://platform.openai.com/settings/organization/billing/overview")));
     }
 
     private void showHistoryMenu() {
@@ -577,9 +584,11 @@ public final class MainActivity extends ComponentActivity {
         ComposeUi.Panel panel = page("設定", "settings", false);
         panel.onResume = this::showSettings;
         panel.featuredRows.add(entry("ChatGPT", connection.hasSession() ? "接続済み · アカウントと利用状況" : "未接続 · サブスクで利用", 5, this::showConnection));
-        panel.rows.add(entry("OpenAI互換API", connection.usesCompatible() ? "使用中 · " + connection.compatibleUrl()
+        panel.rows.add(entry("OpenAI API", connection.usesOpenAi() ? "使用中 · APIクレジット・従量課金"
+                : "ProなどのAPI特典を使う", 5, this::showOpenAiSettings));
+        panel.rows.add(entry("OpenAI互換API", connection.usesApi() && !connection.usesOpenAi() ? "使用中 · " + connection.compatibleUrl()
                 : "ローカルモデルや外部APIに接続", 5, this::showCompatibleSettings));
-        panel.rows.add(section("会話と画像", entry("モデルと応答", connection.usesCompatible() ? "モデル" : "モデル・Effort・Fast", 0, this::showResponseSettings)));
+        panel.rows.add(section("会話と画像", entry("モデルと応答", connection.usesApi() ? "モデル" : "モデル・Effort・Fast", 0, this::showResponseSettings)));
         panel.rows.add(section("会話と画像", entry("画像生成API", "画像生成だけに使う有料API", 3, this::showImageApiSettings)));
         panel.rows.add(section("会話と画像", entry("人物から話しかける", "自発メッセージ・通知", -1, this::showInitiativeSettings)));
         panel.rows.add(section("読みやすさ", entry("表示設定", "文字サイズ・メッセージの間隔", 4, this::showDisplaySettings)));
@@ -642,7 +651,7 @@ public final class MainActivity extends ComponentActivity {
         ComposeUi.Panel panel = page("ChatGPT", "connection", false);
         panel.onResume = this::showConnection;
         panel.message = connection.hasSession()
-                ? connection.accountLabel() + (connection.usesCompatible() ? "\n現在はOpenAI互換APIを使用中です。" : "\nChatGPTの利用枠を使用します。\n" + connectionStatus)
+                ? connection.accountLabel() + (connection.usesApi() ? "\n現在は" + connection.providerLabel() + "を使用中です。" : "\nChatGPTの利用枠を使用します。\n" + connectionStatus)
                 : "ChatGPTにログインして、このアプリでサブスクの利用枠を使います。\n" + connectionStatus;
         if (!connection.hasSession()) {
             panel.rows.add(new ComposeUi.Row("Continue with ChatGPT", () -> {
@@ -651,13 +660,14 @@ public final class MainActivity extends ComponentActivity {
                 final int version = compose.getPageVersion();
                 connection.signIn(error -> ui(() -> finishSignIn(error, version)));
             }, 5));
-        } else if (!connection.usesCompatible() && !connection.compatibleSettingsUnreadable()) addRequestSettings(panel);
-        if (connection.usesCompatible() || connection.compatibleSettingsUnreadable())
-            panel.rows.add(new ComposeUi.Row("ChatGPTを使う", () -> changeProvider(null), 5));
+            panel.rows.add(new ComposeUi.Row("OpenAI APIを使う", this::showOpenAiSettings, 5));
+        } else if (!connection.usesApi() && !connection.compatibleSettingsUnreadable()) addRequestSettings(panel);
+        if (connection.usesApi() || connection.compatibleSettingsUnreadable())
+            panel.rows.add(new ComposeUi.Row(connection.usesOpenAi() ? "会話用APIキーを削除してChatGPTへ" : "ChatGPTを使う", () -> changeProvider(null), 5));
         panel.rows.add(new ComposeUi.Row("OpenAI互換APIを使う", this::showCompatibleSettings, 5));
         ComposeUi.Row signOut = new ComposeUi.Row(connection.hasSession() ? "ログアウト" : "保存した接続情報をリセット", () -> {
             if (busy) return;
-            if (!connection.usesCompatible()) MemoryWork.cancel(this);
+            if (!connection.usesApi()) MemoryWork.cancel(this);
             final int version = compose.getPageVersion();
             worker.execute(() -> {
                 connection.signOut(); availableModels = null;
@@ -681,7 +691,7 @@ public final class MainActivity extends ComponentActivity {
         }
         if (error != null) { showError(error); return; }
         showConnection();
-        if (connection.usesCompatible()) return;
+        if (connection.usesApi()) return;
         if (!getPreferences(MODE_PRIVATE).getBoolean("plan_welcome", false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("plan_welcome", true).apply();
             ComposeUi.Panel welcome = new ComposeUi.Panel("ChatGPTに接続しました");
@@ -697,15 +707,40 @@ public final class MainActivity extends ComponentActivity {
             String effort = getPreferences(MODE_PRIVATE).getString("reasoning_effort:" + slug, "");
             boolean fast = getPreferences(MODE_PRIVATE).getBoolean("fast_mode:" + slug, false);
             List<ChatRequest.Model> models = availableModels;
-        if (connection.usesCompatible() && models != null && !models.isEmpty()) name = models.get(0).displayName;
+        if (connection.usesApi() && models != null && !models.isEmpty()) name = models.get(0).displayName;
             if (models != null) for (ChatRequest.Model model : models) if (model.slug.equals(slug)) {
                 ChatRequest request = savedRequest(model);
                 name = model.displayName; effort = request.effort; fast = request.fast; break;
             }
             panel.rows.add(new ComposeUi.Row("モデル · " + name, this::showModels, 4));
-        if (connection.usesCompatible()) return;
+        if (connection.usesApi()) return;
             panel.rows.add(new ComposeUi.Row("Effort · " + (effort.isEmpty() ? "既定" : effort), () -> showRequestOption(false), 4));
             panel.rows.add(new ComposeUi.Row("Fast · " + (fast ? "On" : "Off"), () -> showRequestOption(true), 4));
+    }
+
+    private void showOpenAiSettings() {
+        if (busy) return;
+        ComposeUi.Panel panel = new ComposeUi.Panel("OpenAI API");
+        panel.secure = true;
+        panel.message = "ChatGPTの設定 → 請求でAPI特典を有効にし、連携先の組織で発行したキーを入力してください。"
+                + "\n会話・自発メッセージ・記憶整理に使います。特典を使い切ると購入済み残高も消費します。"
+                + (connection.usesOpenAi() ? "\n接続中です。別の接続先に切り替えると、このキーを端末から削除します。" : "");
+        ComposeUi.Field key = new ComposeUi.Field(connection.usesOpenAi() ? "新しいAPIキー" : "OpenAI APIキー", true);
+        panel.fields.add(key);
+        panel.confirmLabel = connection.usesOpenAi() ? "キーを更新" : "接続して使う";
+        panel.confirm = () -> {
+            try {
+                OpenAiCompatible config = OpenAiCompatible.openAi(key.getValue());
+                key.setValue("");
+                compose.hide();
+                changeProvider(config);
+            } catch (java.io.IOException error) { key.setError(safeError(error)); }
+        };
+        panel.rows.add(new ComposeUi.Row("APIキーを作成", () -> startActivity(new Intent(Intent.ACTION_VIEW,
+                Uri.parse("https://platform.openai.com/api-keys")))));
+        panel.rows.add(new ComposeUi.Row("クレジット残高を確認", this::openApiBilling));
+        if (connection.usesOpenAi()) panel.rows.add(new ComposeUi.Row("会話用APIキーを削除してChatGPTへ", () -> changeProvider(null), 5));
+        compose.show(panel);
     }
 
     private void showCompatibleSettings() {
@@ -713,7 +748,8 @@ public final class MainActivity extends ComponentActivity {
         ComposeUi.Panel panel = new ComposeUi.Panel("OpenAI互換API");
         panel.secure = true;
         panel.message = "会話、自発メッセージ、記憶の整理にこの接続先を使います。"
-                + "\nAPIキーは接続先が要求する場合に入力してください。";
+                + "\nAPIキーは接続先が要求する場合に入力してください。"
+                + (connection.usesOpenAi() ? "\n切り替えるとOpenAI APIの会話用キーを端末から削除します。" : "");
         ComposeUi.Field url = new ComposeUi.Field("APIのURL（HTTPS）", false);
         url.setValue(connection.compatibleUrl());
         ComposeUi.Field key = new ComposeUi.Field("APIキー（任意）", true);
@@ -728,7 +764,7 @@ public final class MainActivity extends ComponentActivity {
                 changeProvider(config);
             } catch (java.io.IOException error) { showError(safeError(error)); }
         };
-        if (connection.usesCompatible()) panel.rows.add(new ComposeUi.Row("ChatGPTに切り替える", () -> {
+        if (connection.usesApi() && !connection.usesOpenAi()) panel.rows.add(new ComposeUi.Row("ChatGPTに切り替える", () -> {
             compose.hide();
             changeProvider(null);
         }, 5));
@@ -741,7 +777,7 @@ public final class MainActivity extends ComponentActivity {
         worker.execute(() -> {
             try {
                 List<ChatRequest.Model> models = config == null ? null : connection.testCompatible(config);
-                if (config == null) connection.selectChatGpt(); else connection.saveCompatible(config);
+                connection.saveRoute(config);
                 availableModels = models;
                 MemoryWork.cancel(this);
                 ui(() -> {

@@ -19,3 +19,9 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 - 同じバージョンが公開済みならサイズとSHA256を照合する。同じ成果物なら再アップロード不要。異なる成果物で既存タグや公開済みAPKを黙って置き換えず、適切にバージョンを更新して公開する。
 - 公開後はReleaseの状態、タグの参照先、APKのアップロード状態・サイズ・SHA256を確認し、最終回答にReleaseのURLと未検証の範囲を記載する。
 - ONNX Runtimeを使うReleaseは `test-release-bindings.ps1` によるJNI名の検証と、署名済みRelease APKを対象にした `test-release-startup.ps1 -Serial <device>` によるモデル推論・起動試験を公開前に行う。Debug版の試験だけで代替しない。
+
+## Android Emulator の運用
+
+- 検証前に `adb devices` と `emulator -list-avds` を確認し、既存の検証可能な端末を再利用する。このPCでは `Pixel_9_Pro` を共用し、Debug・Release や機能ごとに AVD を複製しない。
+- ユーザーデータを分離する必要があるときだけ Conversation 用の一時 AVD を1台作る。Quick Boot の状態保存が不要な一時検証では `-no-snapshot-save` を使う。
+- 一時 AVD は検証終了後に停止し、`avdmanager list avd` で名前と保存先を確認してから `avdmanager delete avd -n <AVD名>` で削除する。共用 AVD、利用者が作った AVD、SDK のシステムイメージは一時 AVD の掃除から除外する。

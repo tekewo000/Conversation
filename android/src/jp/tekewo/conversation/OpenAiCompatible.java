@@ -13,9 +13,27 @@ import java.util.List;
 import java.util.function.Consumer;
 
 final class OpenAiCompatible {
+    static final String OPENAI_BASE = "https://api.openai.com/v1";
+    static final String CREDIT_ERROR = "OpenAI APIの残高または利用上限を確認してください。特典を使う場合は連携先の組織で発行したキーが必要です。";
     final String baseUrl, apiKey;
+    final boolean official;
+
+    static OpenAiCompatible openAi(String key) throws IOException {
+        validateOpenAiKey(key.trim());
+        return new OpenAiCompatible(OPENAI_BASE, key, true);
+    }
+
+    static void validateOpenAiKey(String key) throws IOException {
+        if (key == null || key.length() < 20 || key.length() > 4096 || !key.matches("sk-[A-Za-z0-9_-]+"))
+            throw new IOException("OpenAI APIキーの形式を確認してください。");
+    }
 
     OpenAiCompatible(String address, String key) throws IOException {
+        this(address, key, false);
+    }
+
+    private OpenAiCompatible(String address, String key, boolean official) throws IOException {
+        this.official = official;
         try {
             URI uri = new URI(address.trim());
             if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
@@ -30,6 +48,64 @@ final class OpenAiCompatible {
         apiKey = key.trim();
         if (apiKey.length() > 4096 || apiKey.chars().anyMatch(value -> value < 33 || value > 126))
             throw new IOException("APIキーの形式を確認してください。");
+    }
+
+    String label() { return official ? "OpenAI API" : "OpenAI互換API"; }
+    String endpoint() { return baseUrl + (official ? "/responses" : "/chat/completions"); }
+
+    // Never pair a Platform key with a configurable URL, including after a restart.
+    static final class Routes {
+        final OpenAiCompatible active, custom;
+
+        Routes(OpenAiCompatible active, OpenAiCompatible previousCustom) {
+            this.active = active;
+            custom = active != null && !active.official ? active : previousCustom;
+        }
+
+        static Routes load(JSONObject value) throws IOException, JSONException {
+            OpenAiCompatible custom = value.optString("base_url").isEmpty() ? null
+                    : new OpenAiCompatible(value.getString("base_url"), value.optString("api_key"));
+            if (value.has("openai_key")) return new Routes(openAi(value.getString("openai_key")), custom);
+            if (value.optBoolean("active") && custom == null) throw new IOException("APIの接続先を確認してください。");
+            return new Routes(value.optBoolean("active") ? custom : null, custom);
+        }
+
+        JSONObject save() throws JSONException {
+            JSONObject value = new JSONObject().put("active", active != null && !active.official);
+            if (custom != null) value.put("base_url", custom.baseUrl).put("api_key", custom.apiKey);
+            if (active != null && active.official) value.put("openai_key", active.apiKey);
+            return value;
+        }
+    }
+
+    List<ChatRequest.Model> availableModels(JSONObject catalog) throws IOException, JSONException {
+        List<ChatRequest.Model> result = models(catalog);
+        if (!official) return result;
+        // /models also lists image, audio, embedding, Codex and other specialized endpoints.
+        result.removeIf(model -> !model.slug.matches("gpt-[5-9](?:[.][0-9]+)?(?:-mini|-nano|-terra|-sol|-astra)?"));
+        if (result.isEmpty()) throw new IOException("このプロジェクトに対応する会話モデルがありません。");
+        result.sort(java.util.Comparator.comparingInt(model -> priority(model.slug)));
+        return result;
+    }
+
+    private static int priority(String id) {
+        if ("gpt-5.4-mini".equals(id)) return 0;
+        if ("gpt-6.1-terra".equals(id)) return 1;
+        if (id.endsWith("-mini") || id.endsWith("-nano")) return 2;
+        return 3;
+    }
+
+    static boolean creditError(String code) {
+        return "credit_balance_exhausted".equals(code) || "insufficient_quota".equals(code);
+    }
+
+    String failureMessage(int status, String code, boolean tooLarge) {
+        if (status == 401 || status == 403) return label() + "のAPIキーとプロジェクトの権限を確認してください。";
+        if (tooLarge) return label() + "が入力サイズ超過と応答しました。";
+        if (official && creditError(code)) return CREDIT_ERROR;
+        if (status == 429) return label() + "の利用制限に達しました。時間をおいて再試行してください。";
+        if (status == 404) return label() + "のURLまたはモデルが見つかりません。";
+        return label() + "が要求を受け付けませんでした（HTTP " + status + "）。";
     }
 
     static List<ChatRequest.Model> models(JSONObject catalog) throws IOException, JSONException {

@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="946" height="326" viewBox="0 0 946 326"><rect width="946" height="326" fill="#fbf7f1"/><g transform="translate(16 14)"><rect width="298" height="142" rx="16" fill="url(#skin_0)"/><g transform="translate(149 67) scale(1.84)"><defs>
+       <linearGradient id="depth_0" x2="0" y2="1"><stop stop-color="#451c1a"></stop><stop offset=".58" stop-color="#792f29"></stop><stop offset="1" stop-color="#af5441"></stop></linearGradient>
+       <linearGradient id="gloss_0" x2=".16" y2="1"><stop stop-color="#c86041"></stop><stop offset=".72" stop-color="#df704c"></stop><stop offset="1" stop-color="#e37952"></stop></linearGradient>
+       <linearGradient id="skin_0"><stop stop-color="#e69a6a"></stop><stop offset=".59" stop-color="#e5996a"></stop><stop offset="1" stop-color="#e29666"></stop></linearGradient>
+       <radialGradient id="feather_0"><stop offset=".82" stop-color="white"></stop><stop offset="1" stop-color="white" stop-opacity="0"></stop></radialGradient>
+       <mask id="soft_0" maskUnits="userSpaceOnUse" x="-86" y="-35" width="172" height="80"><ellipse rx="85" ry="35" cy="0" fill="url(#feather_0)"></ellipse></mask>
+       <clipPath id="cavity_0"><use href="#mouth_0"></use></clipPath>
+      </defs><g id="lip_0" transform="" opacity="1">
+       
+       <path id="shadow_0" fill="#b25136" opacity=".31" d="M-21.00 29.00 C-13.00 37.00 11.00 38.00 23.00 29.00 C11.00 33.00 -8.00 33.00 -21.00 29.00Z"></path>
+       <path id="rim_0" fill="url(#gloss_0)" d="M-58.00 -8.00 C-42.00 -5.00 -21.00 -2.00 -2.00 -3.00 C19.00 -3.00 39.00 -5.00 57.00 -8.00 C38.00 9.00 35.00 28.00 0.00 29.00 C-30.00 28.00 -40.00 10.00 -58.00 -8.00Z"></path>
+       <path id="bow_0" fill="#ca6343" opacity=".77" d="M-58.00 -8.00 C-42.00 -4.00 -16.00 -14.00 -3.00 -9.00 C14.00 -14.00 36.00 -6.00 57.00 -8.00 C42.00 -4.00 15.00 -2.00 -3.00 -3.00 C-21.00 -1.00 -42.00 -3.00 -58.00 -8.00Z"></path>
+       <path id="mouth_0" fill="url(#depth_0)" d="M-48.00 -5.00 C-39.00 -2.00 -12.00 -4.00 -3.00 -4.00 C11.00 -3.00 35.00 -3.00 48.00 -6.00 C39.00 6.00 27.00 21.00 0.00 21.00 C-23.00 21.00 -39.00 8.00 -48.00 -5.00Z"></path>
+       <g clip-path="url(#cavity_0)">
+        <path id="tongue_0" fill="#cc6757" d="M-32.00 17.00 C-21.00 7.00 10.00 4.00 31.00 13.00 L29.00 33.00 L-31.00 35.00Z"></path>
+        <path id="teeth_0" fill="#ffe2c1" d="M-48.00 -14.00 L46.00 -14.00 L39.00 -4.00 C23.00 3.00 -22.00 4.00 -42.00 -3.00Z"></path>
+       </g>
+       <path id="seam_0" fill="none" stroke="#64251c" stroke-width="2.45" stroke-linecap="round" d="M-58.00 -8.00 C-42.00 -3.00 -22.00 -4.00 -3.00 -4.00 C18.00 -3.00 38.00 -3.00 57.00 -8.00"></path>
+       <path id="shine_0" stroke="#ffbd91" stroke-width="1.85" fill="none" stroke-linecap="round" d="M-13.00 24.00 Q-6.00 26.00 0.00 25.00 M5.00 25.00 Q8.00 25.00 10.00 24.00"></path>
+      </g></g><text x="149" y="25" text-anchor="middle" fill="#67291c" font-size="17">あ</text></g><g transform="translate(326 14)"><rect width="298" height="142" rx="16" fill="url(#skin_1)"/><g transform="translate(149 67) scale(1.84)"><defs>
+       <linearGradient id="depth_1" x2="0" y2="1"><stop stop-color="#451c1a"></stop><stop offset=".58" stop-color="#792f29"></stop><stop offset="1" stop-color="#af5441"></stop></linearGradient>
+       <linearGradient id="gloss_1" x2=".16" y2="1"><stop stop-color="#c86041"></stop><stop offset=".72" stop-color="#df704c"></stop><stop offset="1" stop-color="#e37952"></stop></linearGradient>
+       <linearGradient id="skin_1"><stop stop-color="#e69a6a"></stop><stop offset=".59" stop-color="#e5996a"></stop><stop offset="1" stop-color="#e29666"></stop></linearGradient>
+       <radialGradient id="feather_1"><stop offset=".82" stop-color="white"></stop><stop offset="1" stop-color="white" stop-opacity="0"></stop></radialGradient>
+       <mask id="soft_1" maskUnits="userSpaceOnUse" x="-86" y="-35" width="172" height="80"><ellipse rx="85" ry="35" cy="0" fill="url(#feather_1)"></ellipse></mask>
+       <clipPath id="cavity_1"><use href="#mouth_1"></use></clipPath>
+      </defs><g id="lip_1" transform="" opacity="1">
+       
+       <path id="shadow_1" fill="#b25136" opacity=".31" d="M-24.00 16.00 C-9.00 22.00 12.00 23.00 24.00 15.00 C11.00 19.00 -12.00 19.00 -24.00 16.00Z"></path>
+       <path id="rim_1" fill="url(#gloss_1)" d="M-63.00 -9.00 C-45.00 -5.00 -25.00 -2.00 -5.00 -1.00 C16.00 0.00 41.00 -4.00 64.00 -10.00 C44.00 4.00 19.00 13.00 -2.00 14.00 C-23.00 14.00 -46.00 4.00 -63.00 -9.00Z"></path>
+       <path id="bow_1" fill="#ca6343" opacity=".77" d="M-63.00 -9.00 C-48.00 -4.00 -20.00 -10.00 -6.00 -6.00 C9.00 -9.00 45.00 -4.00 64.00 -10.00 C48.00 -5.00 18.00 0.00 -4.00 0.00 C-25.00 -1.00 -50.00 -4.00 -63.00 -9.00Z"></path>
+       <path id="mouth_1" fill="url(#depth_1)" d="M-54.00 -6.00 C-43.00 -3.00 -20.00 -2.00 -3.00 -1.00 C17.00 0.00 40.00 -4.00 53.00 -7.00 C44.00 0.00 24.00 6.00 -1.00 7.00 C-24.00 6.00 -42.00 1.00 -54.00 -6.00Z"></path>
+       <g clip-path="url(#cavity_1)">
+        <path id="tongue_1" fill="#cc6757" d="M-35.00 11.00 C-15.00 9.00 10.00 9.00 31.00 9.00 L30.00 28.00 L-30.00 30.00Z"></path>
+        <path id="teeth_1" fill="#ffe2c1" d="M-54.00 -13.00 L53.00 -13.00 L47.00 -5.00 C26.00 6.00 -26.00 7.00 -48.00 -4.00Z"></path>
+       </g>
+       <path id="seam_1" fill="none" stroke="#64251c" stroke-width="2.45" stroke-linecap="round" d="M-63.00 -9.00 C-46.00 -3.00 -23.00 -2.00 -3.00 -1.00 C19.00 0.00 45.00 -4.00 64.00 -10.00"></path>
+       <path id="shine_1" stroke="#ffbd91" stroke-width="1.85" fill="none" stroke-linecap="round" d="M-14.00 10.00 Q-8.00 11.00 -3.00 10.00 M2.00 10.00 Q5.00 10.00 7.00 9.00"></path>
+      </g></g><text x="149" y="25" text-anchor="middle" fill="#67291c" font-size="17">い</text></g><g transform="translate(636 14)"><rect width="298" height="142" rx="16" fill="url(#skin_2)"/><g transform="translate(149 67) scale(1.84)"><defs>
+       <linearGradient id="depth_2" x2="0" y2="1"><stop stop-color="#451c1a"></stop><stop offset=".58" stop-color="#792f29"></stop><stop offset="1" stop-color="#af5441"></stop></linearGradient>
+       <linearGradient id="gloss_2" x2=".16" y2="1"><stop stop-color="#c86041"></stop><stop offset=".72" stop-color="#df704c"></stop><stop offset="1" stop-color="#e37952"></stop></linearGradient>
+       <linearGradient id="skin_2"><stop stop-color="#e69a6a"></stop><stop offset=".59" stop-color="#e5996a"></stop><stop offset="1" stop-color="#e29666"></stop></linearGradient>
+       <radialGradient id="feather_2"><stop offset=".82" stop-color="white"></stop><stop offset="1" stop-color="white" stop-opacity="0"></stop></radialGradient>
+       <mask id="soft_2" maskUnits="userSpaceOnUse" x="-86" y="-35" width="172" height="80"><ellipse rx="85" ry="35" cy="0" fill="url(#feather_2)"></ellipse></mask>
+       <clipPath id="cavity_2"><use href="#mouth_2"></use></clipPath>
+      </defs><g id="lip_2" transform="" opacity="1">
+       
+       <path id="shadow_2" fill="#b25136" opacity=".31" d="M-14.00 17.00 C-7.00 23.00 8.00 24.00 17.00 17.00 C6.00 20.00 -6.00 20.00 -14.00 17.00Z"></path>
+       <path id="rim_2" fill="url(#gloss_2)" d="M-40.00 0.00 C-25.00 -2.00 -13.00 -1.00 -2.00 1.00 C11.00 -2.00 28.00 -4.00 39.00 -2.00 C25.00 4.00 22.00 15.00 -2.00 16.00 C-21.00 15.00 -26.00 5.00 -40.00 0.00Z"></path>
+       <path id="bow_2" fill="#ca6343" opacity=".77" d="M-40.00 0.00 C-24.00 -1.00 -13.00 -11.00 -3.00 -6.00 C7.00 -12.00 27.00 -3.00 39.00 -2.00 C26.00 -2.00 7.00 1.00 -2.00 1.00 C-14.00 1.00 -32.00 2.00 -40.00 0.00Z"></path>
+       <path id="mouth_2" fill="url(#depth_2)" d="M-22.00 1.00 C-18.00 -3.00 -9.00 -1.00 -3.00 -1.00 C4.00 -1.00 13.00 -4.00 19.00 0.00 C18.00 5.00 10.00 9.00 -2.00 9.00 C-14.00 9.00 -21.00 5.00 -22.00 1.00Z"></path>
+       <g clip-path="url(#cavity_2)">
+        <path id="tongue_2" fill="#cc6757" d="M-16.00 9.00 C-5.00 5.00 6.00 6.00 14.00 8.00 L13.00 21.00 L-14.00 21.00Z"></path>
+        <path id="teeth_2" fill="#ffe2c1" d="M-18.00 -9.00 L18.00 -9.00 L13.00 -6.00 C9.00 -6.00 -7.00 -5.00 -15.00 -5.00Z"></path>
+       </g>
+       <path id="seam_2" fill="none" stroke="#64251c" stroke-width="2.45" stroke-linecap="round" d="M-40.00 0.00 C-29.00 3.00 -14.00 -2.00 -3.00 -1.00 C7.00 -1.00 23.00 0.00 39.00 -2.00"></path>
+       <path id="shine_2" stroke="#ffbd91" stroke-width="1.85" fill="none" stroke-linecap="round" d="M-11.00 12.00 Q-6.00 14.00 -3.00 13.00 M1.00 13.00 Q3.00 13.00 5.00 12.00"></path>
+      </g></g><text x="149" y="25" text-anchor="middle" fill="#67291c" font-size="17">う</text></g><g transform="translate(16 169)"><rect width="298" height="142" rx="16" fill="url(#skin_3)"/><g transform="translate(149 67) scale(1.84)"><defs>
+       <linearGradient id="depth_3" x2="0" y2="1"><stop stop-color="#451c1a"></stop><stop offset=".58" stop-color="#792f29"></stop><stop offset="1" stop-color="#af5441"></stop></linearGradient>
+       <linearGradient id="gloss_3" x2=".16" y2="1"><stop stop-color="#c86041"></stop><stop offset=".72" stop-color="#df704c"></stop><stop offset="1" stop-color="#e37952"></stop></linearGradient>
+       <linearGradient id="skin_3"><stop stop-color="#e69a6a"></stop><stop offset=".59" stop-color="#e5996a"></stop><stop offset="1" stop-color="#e29666"></stop></linearGradient>
+       <radialGradient id="feather_3"><stop offset=".82" stop-color="white"></stop><stop offset="1" stop-color="white" stop-opacity="0"></stop></radialGradient>
+       <mask id="soft_3" maskUnits="userSpaceOnUse" x="-86" y="-35" width="172" height="80"><ellipse rx="85" ry="35" cy="0" fill="url(#feather_3)"></ellipse></mask>
+       <clipPath id="cavity_3"><use href="#mouth_3"></use></clipPath>
+      </defs><g id="lip_3" transform="" opacity="1">
+       
+       <path id="shadow_3" fill="#b25136" opacity=".31" d="M-24.00 22.00 C-9.00 30.00 13.00 30.00 22.00 21.00 C12.00 25.00 -10.00 26.00 -24.00 22.00Z"></path>
+       <path id="rim_3" fill="url(#gloss_3)" d="M-61.00 -7.00 C-45.00 -4.00 -21.00 -2.00 -4.00 -1.00 C18.00 -2.00 42.00 -5.00 59.00 -9.00 C43.00 3.00 26.00 20.00 0.00 21.00 C-24.00 21.00 -45.00 6.00 -61.00 -7.00Z"></path>
+       <path id="bow_3" fill="#ca6343" opacity=".77" d="M-61.00 -7.00 C-44.00 -3.00 -24.00 -12.00 -6.00 -7.00 C9.00 -12.00 36.00 -4.00 59.00 -9.00 C37.00 -3.00 17.00 0.00 -4.00 0.00 C-27.00 1.00 -46.00 -2.00 -61.00 -7.00Z"></path>
+       <path id="mouth_3" fill="url(#depth_3)" d="M-50.00 -4.00 C-37.00 -2.00 -20.00 -2.00 -4.00 -2.00 C13.00 -2.00 36.00 -3.00 49.00 -6.00 C40.00 3.00 20.00 12.00 -1.00 13.00 C-22.00 13.00 -41.00 4.00 -50.00 -4.00Z"></path>
+       <g clip-path="url(#cavity_3)">
+        <path id="tongue_3" fill="#cc6757" d="M-34.00 12.00 C-14.00 5.00 7.00 6.00 28.00 11.00 L27.00 27.00 L-35.00 28.00Z"></path>
+        <path id="teeth_3" fill="#ffe2c1" d="M-53.00 -13.00 L50.00 -13.00 L41.00 -5.00 C29.00 3.00 -22.00 6.00 -44.00 -3.00Z"></path>
+       </g>
+       <path id="seam_3" fill="none" stroke="#64251c" stroke-width="2.45" stroke-linecap="round" d="M-61.00 -7.00 C-39.00 -2.00 -22.00 -2.00 -4.00 -2.00 C16.00 -2.00 44.00 -3.00 59.00 -9.00"></path>
+       <path id="shine_3" stroke="#ffbd91" stroke-width="1.85" fill="none" stroke-linecap="round" d="M-13.00 16.00 Q-8.00 18.00 -1.00 17.00 M5.00 17.00 Q8.00 17.00 10.00 16.00"></path>
+      </g></g><text x="149" y="25" text-anchor="middle" fill="#67291c" font-size="17">え</text></g><g transform="translate(326 169)"><rect width="298" height="142" rx="16" fill="url(#skin_4)"/><g transform="translate(149 67) scale(1.84)"><defs>
+       <linearGradient id="depth_4" x2="0" y2="1"><stop stop-color="#451c1a"></stop><stop offset=".58" stop-color="#792f29"></stop><stop offset="1" stop-color="#af5441"></stop></linearGradient>
+       <linearGradient id="gloss_4" x2=".16" y2="1"><stop stop-color="#c86041"></stop><stop offset=".72" stop-color="#df704c"></stop><stop offset="1" stop-color="#e37952"></stop></linearGradient>
+       <linearGradient id="skin_4"><stop stop-color="#e69a6a"></stop><stop offset=".59" stop-color="#e5996a"></stop><stop offset="1" stop-color="#e29666"></stop></linearGradient>
+       <radialGradient id="feather_4"><stop offset=".82" stop-color="white"></stop><stop offset="1" stop-color="white" stop-opacity="0"></stop></radialGradient>
+       <mask id="soft_4" maskUnits="userSpaceOnUse" x="-86" y="-35" width="172" height="80"><ellipse rx="85" ry="35" cy="0" fill="url(#feather_4)"></ellipse></mask>
+       <clipPath id="cavity_4"><use href="#mouth_4"></use></clipPath>
+      </defs><g id="lip_4" transform="" opacity="1">
+       
+       <path id="shadow_4" fill="#b25136" opacity=".31" d="M-16.00 28.00 C-10.00 35.00 11.00 35.00 19.00 26.00 C8.00 30.00 -6.00 32.00 -16.00 28.00Z"></path>
+       <path id="rim_4" fill="url(#gloss_4)" d="M-44.00 -3.00 C-30.00 -4.00 -15.00 -3.00 -3.00 -2.00 C11.00 -4.00 32.00 -5.00 44.00 -4.00 C27.00 4.00 28.00 26.00 -1.00 26.00 C-28.00 25.00 -28.00 6.00 -44.00 -3.00Z"></path>
+       <path id="bow_4" fill="#ca6343" opacity=".77" d="M-44.00 -3.00 C-28.00 -2.00 -13.00 -14.00 -3.00 -9.00 C9.00 -15.00 25.00 -6.00 44.00 -4.00 C30.00 -3.00 10.00 -3.00 -3.00 -3.00 C-19.00 -3.00 -34.00 -1.00 -44.00 -3.00Z"></path>
+       <path id="mouth_4" fill="url(#depth_4)" d="M-27.00 0.00 C-24.00 -5.00 -10.00 -6.00 -3.00 -5.00 C5.00 -6.00 21.00 -7.00 25.00 -1.00 C25.00 8.00 17.00 18.00 -2.00 18.00 C-19.00 18.00 -27.00 9.00 -27.00 0.00Z"></path>
+       <g clip-path="url(#cavity_4)">
+        <path id="tongue_4" fill="#cc6757" d="M-21.00 15.00 C-12.00 8.00 6.00 7.00 19.00 13.00 L18.00 27.00 L-21.00 27.00Z"></path>
+        <path id="teeth_4" fill="#ffe2c1" d="M-25.00 -13.00 L25.00 -13.00 L17.00 -6.00 C11.00 -4.00 -12.00 -4.00 -22.00 -5.00Z"></path>
+       </g>
+       <path id="seam_4" fill="none" stroke="#64251c" stroke-width="2.45" stroke-linecap="round" d="M-44.00 -3.00 C-21.00 -1.00 -19.00 -7.00 -3.00 -5.00 C17.00 -7.00 16.00 -3.00 44.00 -4.00"></path>
+       <path id="shine_4" stroke="#ffbd91" stroke-width="1.85" fill="none" stroke-linecap="round" d="M-11.00 21.00 Q-5.00 23.00 0.00 22.00 M5.00 22.00 Q8.00 22.00 9.00 21.00"></path>
+      </g></g><text x="149" y="25" text-anchor="middle" fill="#67291c" font-size="17">お</text></g><g transform="translate(636 169)"><rect width="298" height="142" rx="16" fill="url(#skin_5)"/><g transform="translate(149 67) scale(1.84)"><defs>
+       <linearGradient id="depth_5" x2="0" y2="1"><stop stop-color="#451c1a"></stop><stop offset=".58" stop-color="#792f29"></stop><stop offset="1" stop-color="#af5441"></stop></linearGradient>
+       <linearGradient id="gloss_5" x2=".16" y2="1"><stop stop-color="#c86041"></stop><stop offset=".72" stop-color="#df704c"></stop><stop offset="1" stop-color="#e37952"></stop></linearGradient>
+       <linearGradient id="skin_5"><stop stop-color="#e69a6a"></stop><stop offset=".59" stop-color="#e5996a"></stop><stop offset="1" stop-color="#e29666"></stop></linearGradient>
+       <radialGradient id="feather_5"><stop offset=".82" stop-color="white"></stop><stop offset="1" stop-color="white" stop-opacity="0"></stop></radialGradient>
+       <mask id="soft_5" maskUnits="userSpaceOnUse" x="-86" y="-35" width="172" height="80"><ellipse rx="85" ry="35" cy="0" fill="url(#feather_5)"></ellipse></mask>
+       <clipPath id="cavity_5"><use href="#mouth_5"></use></clipPath>
+      </defs><g id="lip_5" transform="" opacity="1">
+       
+       <path id="shadow_5" fill="#b25136" opacity=".31" d="M-19.00 19.00 C-12.00 25.00 11.00 27.00 21.00 18.00 C13.00 23.00 -6.00 23.00 -19.00 19.00Z"></path>
+       <path id="rim_5" fill="url(#gloss_5)" d="M-61.00 -11.00 C-47.00 -7.00 -20.00 -2.00 -3.00 -2.00 C13.00 -2.00 43.00 -6.00 62.00 -11.00 C46.00 2.00 27.00 17.00 1.00 17.00 C-22.00 16.00 -43.00 1.00 -61.00 -11.00Z"></path>
+       <path id="bow_5" fill="#ca6343" opacity=".77" d="M-61.00 -11.00 C-46.00 -5.00 -20.00 -10.00 -4.00 -5.00 C7.00 -10.00 38.00 -4.00 62.00 -11.00 C42.00 -2.00 19.00 1.00 -1.00 2.00 C-24.00 0.00 -45.00 0.00 -61.00 -11.00Z"></path>
+       <path id="mouth_5" fill="url(#depth_5)" d="M-51.00 -6.00 C-42.00 -2.00 -19.00 1.00 -2.00 1.00 C12.00 1.00 33.00 -2.00 53.00 -7.00 C34.00 -2.00 13.00 1.00 -2.00 1.00 C-19.00 1.00 -42.00 -2.00 -51.00 -6.00Z"></path>
+       <g clip-path="url(#cavity_5)">
+        <path id="tongue_5" fill="#cc6757" d="M-30.00 14.00 C-16.00 10.00 15.00 10.00 27.00 13.00 L26.00 36.00 L-29.00 36.00Z"></path>
+        <path id="teeth_5" fill="#ffe2c1" d="M-46.00 -14.00 L42.00 -14.00 L37.00 -8.00 C19.00 -6.00 -26.00 -6.00 -42.00 -7.00Z"></path>
+       </g>
+       <path id="seam_5" fill="none" stroke="#64251c" stroke-width="2.45" stroke-linecap="round" d="M-61.00 -11.00 C-51.00 -4.00 -25.00 -1.00 -3.00 1.00 C12.00 1.00 45.00 -3.00 62.00 -11.00"></path>
+       <path id="shine_5" stroke="#ffbd91" stroke-width="1.85" fill="none" stroke-linecap="round" d="M-13.00 8.00 Q-8.00 10.00 -2.00 9.00 M4.00 9.00 Q8.00 9.00 10.00 8.00"></path>
+      </g></g><text x="149" y="25" text-anchor="middle" fill="#67291c" font-size="17">閉</text></g></svg>
