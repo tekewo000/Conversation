@@ -335,7 +335,7 @@ public final class ChatSessionTest {
             assert !instructions.contains("（指示）") && !instructions.contains("context_notes") && !instructions.contains("quotes");
             assert instructions.contains("reported_handover") && instructions.contains("through_id");
             assert instructions.contains("trust") && instructions.contains("openness") && instructions.contains("<assistant_state>");
-            assert instructions.getBytes(java.nio.charset.StandardCharsets.UTF_8).length < 3000;
+            assert instructions.getBytes(java.nio.charset.StandardCharsets.UTF_8).length < 2400;
             return reply("おはよう");
         }, new Listener());
         String spoken = "長文の末尾にある補足です。\n(指示)少し静かに";
@@ -347,6 +347,7 @@ public final class ChatSessionTest {
         session.reply("それで？", true, (instructions, input, delta) -> {
             assert instructions.contains("（心情）") : "Keep speaker attribution for earlier dialogue on a follow-up";
             assert instructions.contains("最新の入力分だけ") : "Old directions must not be replayed";
+            assert instructions.contains("今の話者") && instructions.contains("場面・動作は引き継ぎ");
             return reply("続きを話すね");
         }, new Listener());
         session.extractMemories((instructions, input, delta) -> {
@@ -795,6 +796,7 @@ public final class ChatSessionTest {
             JSONObject reference = new JSONObject(input.getJSONObject(0).getString("content").split("\\n", 2)[1]);
             JSONObject metadata = reference.getJSONArray("history").getJSONObject(1);
             assert metadata.getLong("id") == 2 && metadata.getInt("input_index") == 2;
+            assert !metadata.has("truncated");
             delta.accept("うん。\n[発言");
             delta.accept("ID: 1385]\nL'd: 2026-11-14T03:51:11.093Z]\n続けよう。");
             return reply(generated);
@@ -820,10 +822,14 @@ public final class ChatSessionTest {
             JSONObject persona = data.getJSONObject("persona");
             assert persona.getInt("revision") == 3;
             assert persona.getJSONArray("fields").getJSONObject(0).getString("text").equals("率直で短く話す。");
+            JSONObject trait = persona.getJSONArray("fields").getJSONObject(0);
             if (instructions.equals(ChatSession.EXTRACT)) {
+                assert trait.has("reason") && trait.getJSONArray("source_ids").length() == 12;
                 requests[1]++;
                 return "{\"memories\":[]}";
             }
+            assert trait.length() == 2 && trait.getString("field").equals("speaking_style");
+            assert persona.toString().length() < selected.persona.toString().length();
             requests[0]++;
             return "返答";
         }, new Listener());
