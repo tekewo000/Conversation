@@ -42,6 +42,13 @@ public final class MemoryWork extends Worker {
         String persona=state.optString("persona_status");
         return records.isEmpty() ? persona : persona.isEmpty() ? records : records + "\n" + persona;
     }
+    // Keep the first deadline during a burst. A worker already extracting may have read an
+    // older snapshot, so it needs a successor instead of KEEP.
+    static void afterReply(Context context) {
+        if (recordsRunning.get()) schedule(context, true, ExistingWorkPolicy.APPEND_OR_REPLACE);
+        else schedule(context, true, ExistingWorkPolicy.KEEP, 45);
+        schedule(context, false, ExistingWorkPolicy.KEEP);
+    }
     static void enqueue(Context context) {
         schedule(context, true, recordsRunning.get() ? ExistingWorkPolicy.APPEND_OR_REPLACE : ExistingWorkPolicy.REPLACE);
         schedule(context, false, ExistingWorkPolicy.KEEP);
@@ -67,7 +74,11 @@ public final class MemoryWork extends Worker {
         writeStatus(context,null,"memory_phase","");
     }
     private static void schedule(Context context, boolean records, ExistingWorkPolicy policy) {
+        schedule(context, records, policy, 0);
+    }
+    private static void schedule(Context context, boolean records, ExistingWorkPolicy policy, int delaySeconds) {
         OneTimeWorkRequest request = new OneTimeWorkRequest.Builder(MemoryWork.class)
+                .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
                 .setInputData(new Data.Builder().putBoolean("records", records).build())
                 .setConstraints(new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build();

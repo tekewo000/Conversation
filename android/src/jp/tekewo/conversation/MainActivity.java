@@ -502,7 +502,7 @@ public final class MainActivity extends ComponentActivity {
             } finally { ui(() -> {
                 if (!replied.get()) setBusy(false);
                 scheduleGitSync();
-                if (replied.get()) queueMemories(false);
+                if (replied.get()) queueMemories(false, text);
             }); }
         });
     }
@@ -929,9 +929,13 @@ public final class MainActivity extends ComponentActivity {
 
     private void retryMemories() { queueMemories(true); if (semanticMemory != null) semanticMemory.refresh(); }
 
-    private void queueMemories(boolean resume) {
+    private void queueMemories(boolean resume) { queueMemories(resume, null); }
+
+    private void queueMemories(boolean resume, String text) {
         if (closed || changingPerson || activePerson == null || !connection.isReady()) return;
-        if (resume || MemoryRebuild.pending(activePerson.directory)) MemoryWork.resume(this); else MemoryWork.enqueue(this);
+        if (resume || MemoryRebuild.pending(activePerson.directory)) MemoryWork.resume(this);
+        else if (text != null && ChatSession.needsPromptConsolidation(text)) MemoryWork.enqueue(this);
+        else MemoryWork.afterReply(this);
     }
 
     private void showPeople() {

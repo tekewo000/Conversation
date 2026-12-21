@@ -55,6 +55,7 @@ public final class ChatSessionTest {
         nonReplyNotesStayOutOfSpokenDialogueAndReachTheNextReply();
         inlineDialogueReachesTheModelAsOneTurnWithNotationGuidance();
         hierarchySourcesReachExtractionAndIdleWorkMakesNoRequests();
+        burstExtraction();
         memoryBatchBoundaryComesFromTheStoreNotTheModel();
         memoryPayloadAcceptsThirtyDetailedScenesAndRejectsOversizedResults();
         cancelledRetrievalDoesNotStartTransport();
@@ -73,6 +74,8 @@ public final class ChatSessionTest {
         reflectionReceivesRelationshipAndItsOriginalEvidence();
         replyDoesNotWaitForMemory();
         compactReplyPreservesRetrievedEpisodesAndRecentMedia();
+        budgetedDialogueKeepsStateAndEvidence();
+        trimmingDoesNotShiftMediaOrDropQuoteText();
         compactInstructionsFollowTheActualDialogue();
         internalLabelsNeverReachReplyText();
         Store continuing = new Store() {
@@ -318,6 +321,104 @@ public final class ChatSessionTest {
             return "うん、ここで待とう。";
         }, new Listener());
         assert store.roles.size() == 4;
+    }
+
+    private static void budgetedDialogueKeepsStateAndEvidence() throws Exception {
+        String longTurn = new String(new char[1200]).replace((char) 0, '旅');
+        String exact = "夜の駅で待つよ。";
+        Store store = new Store() {
+            @Override public JSONObject pending() throws Exception {
+                JSONArray turns = context("").getJSONArray("messages");
+                return new JSONObject().put("id", 1).put("messages",
+                        new JSONArray().put(turns.getJSONObject(16)).put(turns.getJSONObject(17)));
+            }
+            @Override public JSONObject context(String query) throws Exception {
+                JSONObject snapshot = super.context(query);
+                snapshot.getJSONArray("messages").getJSONObject(5).put("annotation", "scene");
+                snapshot.put("quotes", new JSONArray().put(new JSONObject().put("id", 15)
+                        .put("role", "assistant").put("content", exact)));
+                snapshot.getJSONArray("memories").put(new JSONObject().put("text", "行き先の訂正")
+                        .put("source_ids", new JSONArray().put(2)));
+                return snapshot;
+            }
+        };
+        store.persona.getJSONArray("fields").put(new JSONObject().put("field", "speaking_style").put("text", "一人称は僕"));
+        store.continuity.put("relationship", new JSONObject().put("trust", "まだ慎重").put("source_ids", new JSONArray().put(1)))
+                .put("assistant_state", new JSONObject().put("emotion", "ほっとした").put("source_ids", new JSONArray().put(15)));
+        store.add("user", "秘密にしてほしい");
+        store.add("user", "京都じゃなくて金沢だよ");
+        store.add("assistant", longTurn);
+        store.add("user", longTurn);
+        store.add("assistant", longTurn);
+        store.add("user", "現在は駅の改札前");
+        for (int i = 0; i < 8; i++) store.add(i % 2 == 0 ? "user" : "assistant", longTurn + i);
+        store.add("assistant", exact);
+        store.add("user", "（会社の同期）");
+        String current = "（心情）本当はまだ迷ってる。";
+        new ChatSession(store).reply(current, true, (instructions, input, delta) -> {
+            JSONObject ref = new JSONObject(input.getJSONObject(0).getString("content").substring(ChatSession.REFERENCE_HEADER.length()));
+            String payload = instructions + input;
+            int bytes = payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            System.out.println("Long dialogue fixture (instructions + input JSON): " + bytes + " bytes");
+            assert bytes < 10000;
+            assert payload.contains("一人称は僕") && payload.contains("まだ慎重") && payload.contains("ほっとした");
+            assert payload.contains("秘密にしてほしい") && payload.contains("京都じゃなくて金沢だよ");
+            assert payload.contains("現在は駅の改札前") && instructions.contains("（心情）");
+            assert input.getJSONObject(input.length() - 1).getString("content").equals(current);
+            assert payload.indexOf(exact) == payload.lastIndexOf(exact);
+            int quoteIndex = ref.getJSONArray("quotes").getJSONObject(0).getInt("input_index");
+            assert input.getJSONObject(quoteIndex).getString("content").equals(exact);
+            JSONArray history = ref.getJSONArray("history");
+            int lastId = 0;
+            for (int i = 0; i < history.length(); i++) {
+                JSONObject row = history.getJSONObject(i);
+                assert row.getInt("input_index") == i + 1 && row.getInt("id") > lastId;
+                lastId = row.getInt("id");
+            }
+            return reply("待ってるよ");
+        }, new Listener());
+        new ChatSession(store).extractMemories((instructions, input, delta) -> {
+            String payload = instructions + input;
+            int bytes = payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            System.out.println("Long dialogue extraction (instructions + input JSON): " + bytes + " bytes");
+            JSONObject data = new JSONObject(input.getJSONObject(0).getString("content"));
+            JSONArray evidence = data.getJSONArray("evidence");
+            assert data.getJSONObject("job").getJSONArray("messages").length() == 2;
+            assert evidence.getJSONObject(0).getLong("id") == 1;
+            assert evidence.getJSONObject(evidence.length() - 1).getLong("id") == 16;
+            assert payload.contains("現在は駅の改札前") && payload.contains(exact);
+            assert bytes < 12000;
+            return new JSONObject().put("memories", new JSONArray()).toString();
+        }, 1);
+        assert store.texts.size() == 18 && store.texts.get(4).equals(longTurn);
+    }
+
+    private static void trimmingDoesNotShiftMediaOrDropQuoteText() throws Exception {
+        String image = "![昔の写真](attachment:" + new String(new char[64]).replace((char) 0, 'a') + ".png)";
+        String block = new String(new char[2048]).replace((char) 0, '春');
+        Store store = new Store() {
+            @Override public JSONObject context(String query) throws Exception {
+                JSONObject context = super.context(query);
+                context.getJSONArray("messages").getJSONObject(1).put("truncated", true);
+                return context.put("quotes", new JSONArray().put(new JSONObject().put("id", 2)
+                        .put("role", "user").put("content", block + "。これが約束だよ")));
+            }
+        };
+        store.add("user", image);
+        store.add("user", block);
+        store.add("assistant", block);
+        store.add("user", "（過去の演出）" + block.substring(20));
+        store.add("assistant", block);
+        store.add("user", "約束のこと");
+        store.add("assistant", "うん");
+        new ChatSession(store).reply("教えて", true, (instructions, input, delta) -> {
+            assert !instructions.contains("（会社の同期）");
+            assert input.getJSONObject(1).getString("content").contains("過去の添付");
+            assert !input.toString().contains("attachment:");
+            JSONObject ref = new JSONObject(input.getJSONObject(0).getString("content").substring(ChatSession.REFERENCE_HEADER.length()));
+            assert ref.getJSONArray("quotes").getJSONObject(0).getString("content").endsWith("これが約束だよ");
+            return reply("話すね");
+        }, new Listener());
     }
 
     private static void compactInstructionsFollowTheActualDialogue() throws Exception {
@@ -887,6 +988,44 @@ public final class ChatSessionTest {
         assert store.personaApplied == 1 && store.personaThrough == 36;
         assert store.personaPayload.equals("{\"changes\":[]}");
         assert store.personaJob.length() == 0 : "empty changes must advance the review checkpoint";
+    }
+
+    private static void burstExtraction() throws Exception {
+        assert !ChatSession.needsPromptConsolidation("おはよう");
+        assert ChatSession.needsPromptConsolidation("明日の約束だよ");
+        assert ChatSession.needsPromptConsolidation("京都じゃなくて金沢ね");
+        String[] turns = {"おはよう", "おはよう、よく眠れた？", "うん。駅で会おう", "どの駅にする？", "金沢駅の東口でどう？", "うん、そこで待ってるね"};
+        for (int width : new int[]{2, 6}) {
+            for (int start = 0; start < turns.length; start += width) {
+                int first = start;
+                Store store = new Store() {
+                    @Override public JSONObject pending() throws Exception {
+                        JSONArray all = super.context("").getJSONArray("messages");
+                        JSONArray job = new JSONArray();
+                        for (int i = first; i < all.length(); i++) job.put(all.getJSONObject(i));
+                        return new JSONObject().put("id", first + width).put("first_job_id", first + 1).put("messages", job);
+                    }
+                    @Override public JSONObject context(String query) throws Exception {
+                        assert query.contains(turns[first + width - 2]);
+                        assert query.contains(turns[first]);
+                        return super.context(query);
+                    }
+                    @Override public void apply(long id, String result) throws Exception {
+                        assert id == first + width && new JSONObject(result).getLong("first_job_id") == first + 1;
+                        applied++;
+                    }
+                };
+                for (int i = 0; i < first + width; i++) store.add(i % 2 == 0 ? "user" : "assistant", turns[i]);
+                new ChatSession(store).extractMemories((instructions, input, delta) -> {
+                    JSONObject data = new JSONObject(input.getJSONObject(0).getString("content"));
+                    JSONArray messages = data.getJSONObject("job").getJSONArray("messages");
+                    assert messages.length() == width && data.getJSONArray("evidence").length() == first;
+                    for (int i = 0; i < width; i++) assert messages.getJSONObject(i).getString("content").equals(turns[first + i]);
+                    return new JSONObject().put("memories", new JSONArray()).toString();
+                }, 1);
+                assert store.applied == 1;
+            }
+        }
     }
 
     private static void memoryBatchBoundaryComesFromTheStoreNotTheModel() throws Exception {
