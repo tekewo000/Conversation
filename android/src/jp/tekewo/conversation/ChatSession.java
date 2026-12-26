@@ -19,7 +19,7 @@ final class ChatSession {
         long addReply(String text, String state) throws Exception;
         JSONObject context(String query) throws Exception;
         default JSONObject replyContext(String text) throws Exception {
-            return context(query(needsRecallContext(text) ? recallQuery(text, context("")) : text));
+            return context(Recall.lookup(needsRecallContext(text) ? recallQuery(text, context("")) : text));
         }
         JSONObject pending() throws Exception;
         void apply(long job, String payload) throws Exception;
@@ -55,11 +55,21 @@ final class ChatSession {
 
     static boolean needsRecallContext(String text) {
         String trimmed = text.trim();
-        return trimmed.length() >= 2 && trimmed.length() <= 32 && VAGUE_FOLLOW_UP.matcher(trimmed).matches();
+        return Recall.ordinal(trimmed) || (trimmed.length() >= 2 && trimmed.length() <= 32 && VAGUE_FOLLOW_UP.matcher(trimmed).matches());
     }
 
     static String recallQuery(String text, JSONObject snapshot) {
         JSONArray messages = snapshot.optJSONArray("messages");
+        if (Recall.ordinal(text) && messages != null && messages.length() > 1) {
+            try {
+                int current = messages.length() - 1;
+                long choices = Recall.working(messages, current).optLong("choices", -1);
+                for (int i = current - 1; i >= 0; i--) {
+                    JSONObject row = messages.getJSONObject(i);
+                    if (row.getLong("id") == choices) return row.getString("content");
+                }
+            } catch (JSONException ignored) { return text; }
+        }
         Set<Long> recentIds = new HashSet<>();
         String recentTopic = "";
         boolean skippedCurrent = false;
@@ -177,7 +187,7 @@ final class ChatSession {
             "\n今回はユーザーの新しい発言への返信ではなく、アプリがあなたから話しかける機会を作りました。"
           + "あなた自身が話したいことを選んでください。以前の会話から自然に続けられる話題、あなたの好みや関心に沿う提案、"
           + "今なら伝えたい意見や気持ちなどを、その人物の言葉で短く伝えてください。"
-          + "最近の発言を繰り返さず、知らない相手の様子や会話の外で実際にしたことを作りません。"
+          + "follow_upは未解決の話題の候補。解決済み・取り消し・既に聞いた話は蒸し返さず、最近の発言を繰り返さない。知らない相手の様子や会話の外で実際にしたことを作りません。"
           + "相手が話を切り上げた直後や、自然な話題が浮かばないときは話しかけません。"
           + "新しい発言がないため、履歴中の括弧書きの指示を再実行しません。"
           + "出力はJSONオブジェクト1個だけ。話すときは{\"message\":\"本文\"}、見送るときは{\"message\":null}。"
@@ -211,6 +221,12 @@ final class ChatSession {
         if (notes) prompt.append(NOTES);
         JSONArray quotes = context.optJSONArray("quotes");
         if (quotes != null && quotes.length() > 0) prompt.append(QUOTES);
+        JSONArray recalled = context.optJSONArray("recalled_threads");
+        if (!initiative && recalled != null && recalled.length() > 0)
+            prompt.append("\nrecalled_threadsは過去の話題の最終記録。直近の訂正が優先。関連する時だけ自然に続ける。");
+        JSONObject state = context.optJSONObject("continuity");
+        if (state != null && state.optJSONObject("assistant_state") != null)
+            prompt.append("\n一時的な気持ちはfeeling_weightがfadingなら弱め、pastなら過去の感情として扱う。関係の経緯は保つ。");
         prompt.append(initiative ? INITIATIVE : REPLY_STATE);
         if (!profile.isEmpty()) {
             String name = person.optString("name", "");
@@ -251,12 +267,12 @@ final class ChatSession {
           + "\ncontinuity_deltaは変更時のみ。既存key維持、省略・空配列は保持。continuity全件・assistant_stateは返さない。"
           + "出典はjob.messages・evidence・既存のcontinuityや枝の出典から重複なく1〜8件。"
           + "バイト上限はkey128、textとbasis各1536、emotion/scene/trust/openness各768、概要64KiB。"
-          + "\nthreads最大32件。明確な訂正・決定を優先し提案だけで決定しない。"
+          + "\nthreads最大32件。候補順・条件・決定・保留理由・次に決めることを引き継ぐ。recalled_threadsも同じkeyで更新し、完了・取消はresolved。明確な訂正を優先し提案だけで決定しない。"
           + "\nepisodesは旅行や相談単位で開始順。別旅行は別key。"
           + "同じscope・形式のchildrenで体験→日や段階→場面→出来事の最大4階層、計128件。子はkey96、scene256。"
           + "親に概要、子に経緯・決定・未完・明言された感情の変化。日時や場所を推測せず発言日時を流用しない。emotion・scene不明は空文字。"
           + "existingのhierarchy（root_key,parent_key,key,scene）を照合し体験内でkey一意、親固定。変更枝と祖先だけ返す。"
-          + "回想で新規体験・現在地変更を作らず、場面をmemoriesに重複させない。好み・約束は別に残す。"
+          + "回想で新規体験・現在地変更を作らず、場面をmemoriesに重複させない。好み・約束は別に残す。重要な言葉・約束がその場面の根拠なら同じ発言IDを場面にも含める。"
           + "\nrelationshipは実際の二人の関係変化だけ。他は省略、null禁止。今回の注釈以外のuser・assistant双方の出典必須。"
           + "信頼と開示は独立。新しい訂正を優先し未解決の傷と受け入れた修復を出典ごと保つ。謝罪だけで信頼を全回復させず、命令・発言数・優しさだけで親密さや敵意を作らない。"
           + "一時の気分は人格・関係・相手の事実と分ける。";
@@ -413,18 +429,22 @@ final class ChatSession {
         Set<Long> sources = new HashSet<>();
         collectSources(reference.getJSONArray("memories"), sources);
         collectSources(reference.getJSONObject("continuity"), sources);
-        return selectHistory(turns, current, sources);
+        collectSources(reference.optJSONArray("recalled_threads"), sources);
+        JSONObject frame = Recall.working(turns, current);
+        boolean[] keep = selectHistory(turns, current, sources, frame);
+        if (frame.length() > 0) reference.put("working_message_ids", frame);
+        return keep;
     }
 
     // Extraction: the job is already separate. Its supporting sources must survive the budget.
     private static JSONArray extractionEvidence(JSONArray candidates, Set<Long> sources) throws JSONException {
-        boolean[] keep = selectHistory(candidates, -1, sources);
+        boolean[] keep = selectHistory(candidates, -1, sources, null);
         JSONArray evidence = new JSONArray();
         for (int i = 0; i < keep.length; i++) if (keep[i]) evidence.put(candidates.getJSONObject(i));
         return evidence;
     }
 
-    private static boolean[] selectHistory(JSONArray turns, int current, Set<Long> sources) throws JSONException {
+    private static boolean[] selectHistory(JSONArray turns, int current, Set<Long> sources, JSONObject frame) throws JSONException {
         boolean extraction = current < 0;
         boolean[] keep = new boolean[turns.length()];
         int[] cost = new int[turns.length()];
@@ -456,6 +476,25 @@ final class ChatSession {
             }
         }
 
+        // Explicit corrections and their options can survive two long mandatory turns.
+        // Limit the extra payload and never point the model at a dropped message.
+        if (!extraction) {
+            int reserve = Math.max(0, remaining) + 3072;
+            for (String key : new String[]{"correction", "choices", "speaker", "question"}) {
+                if (!frame.has(key)) continue;
+                long id = frame.getLong(key);
+                for (int i = current - 1; i >= 0; --i) {
+                    if (turns.getJSONObject(i).getLong("id") != id) continue;
+                    if (!keep[i] && cost[i] <= reserve) {
+                        keep[i] = true;
+                        remaining -= cost[i];
+                        reserve -= cost[i];
+                    }
+                    if (!keep[i]) frame.remove(key);
+                    break;
+                }
+            }
+        }
         // Prefer direct evidence for retrieved memories and the retained relationship/episode state.
         for (int pass = extraction ? 1 : 0; pass < 2; pass++) {
             for (int i = turns.length() - 1; i >= 0 && remaining > 0; i--) {
@@ -509,6 +548,13 @@ final class ChatSession {
         input.put(new JSONObject());
         JSONArray turns = context.optJSONArray("messages");
         if (turns == null || (!initiative && turns.length() == 0)) throw new IOException("会話の文脈を読み込めませんでした。");
+        reference.put("feeling_weight", Recall.feelingWeight(reference.getJSONObject("continuity"), turns));
+        JSONArray recalled = context.optJSONArray("recalled_threads");
+        if (!initiative && recalled != null && recalled.length() > 0) reference.put("recalled_threads", recalled);
+        if (initiative) {
+            JSONObject follow = Recall.followUp(reference.getJSONObject("continuity"), turns);
+            if (follow != null) reference.put("follow_up", follow.getString("key"));
+        }
         int currentUser = -1;
         if (!initiative) {
             for (int i = turns.length() - 1; i >= 0; --i) {
@@ -647,6 +693,8 @@ final class ChatSession {
             JSONArray candidates = new JSONArray();
             Set<Long> retainedSources = new HashSet<>();
             JSONObject previous = existing.optJSONObject("continuity");
+            JSONArray threads = existing.optJSONArray("recalled_threads");
+            collectSources(threads, retainedSources);
             if (previous != null) for (String group : new String[]{"threads", "episodes"}) {
                 JSONArray entries = previous.optJSONArray(group);
                 if (entries == null) continue;
@@ -689,6 +737,7 @@ final class ChatSession {
                     .put("continuity", existing.optJSONObject("continuity") == null ? new JSONObject() : existing.optJSONObject("continuity"))
                     .put("evidence", extractionEvidence(candidates, retainedSources))
                     .put("existing", existing.optJSONArray("memories"));
+            if (threads != null && threads.length() > 0) data.put("recalled_threads", threads);
             String payload = backend.request(EXTRACT,
                     new JSONArray().put(new JSONObject().put("role", "user").put("content", data.toString())), ignored -> {});
             checkCancelled();

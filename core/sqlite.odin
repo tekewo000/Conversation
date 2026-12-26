@@ -15,6 +15,8 @@ foreign sqlite {
  sqlite3_exec :: proc "c" (db: SQLite, sql: cstring, callback: rawptr, data: rawptr, error: rawptr) -> i32 ---
  sqlite3_prepare_v2 :: proc "c" (db: SQLite, sql: cstring, size: i32, stmt: ^Statement, tail: rawptr) -> i32 ---
  sqlite3_finalize :: proc "c" (stmt: Statement) -> i32 ---
+ sqlite3_reset :: proc "c" (stmt: Statement) -> i32 ---
+ sqlite3_clear_bindings :: proc "c" (stmt: Statement) -> i32 ---
  sqlite3_step :: proc "c" (stmt: Statement) -> i32 ---
  sqlite3_stmt_status :: proc "c" (stmt: Statement, operation, reset: i32) -> i32 ---
  sqlite3_bind_text :: proc "c" (stmt: Statement, index: i32, text: rawptr, bytes: i32, destroy: rawptr) -> i32 ---

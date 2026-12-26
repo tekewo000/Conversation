@@ -382,30 +382,34 @@ fts_search_uses_incremental_virtual_indexes :: proc(t: ^testing.T) {
  elapsed:=time.since(started)
  fmt.println("FTS absent-term 100 memory+context queries / 20000 memories + 20002 messages:",elapsed)
  testing.expect(t,elapsed<5*time.Second)
- full_sql:=fmt.aprintf("EXPLAIN QUERY PLAN %s",string(CONTEXT_JSON))
- csql:=strings.clone_to_cstring(full_sql)
- defer delete(csql)
- delete(full_sql)
- full:=prepare(csql)
- assert(full!=nil)
- defer sqlite3_finalize(full)
- assert(bind_text(full,1,"absent") && bind_text(full,2,`"abs" OR "bse" OR "sen" OR "ent"`))
- message_index:=false
- memory_index:=false
- for sqlite3_step(full)==100 {
-  detail:=string(sqlite3_column_text(full,3))
-  if strings.contains(detail,"messages_fts VIRTUAL TABLE INDEX") do message_index=true
-  if strings.contains(detail,"memories_fts VIRTUAL TABLE INDEX") do memory_index=true
-  testing.expect(t,!strings.contains(detail,"SCAN m ") && detail!="SCAN m")
+ message_index,memory_index:=false,false
+ scans:i32
+ for sql in ([2]cstring{RANK_MEMORIES,CONTEXT_JSON}) {
+  full_sql:=fmt.aprintf("EXPLAIN QUERY PLAN %s",string(sql))
+  csql:=strings.clone_to_cstring(full_sql)
+  defer delete(csql)
+  delete(full_sql)
+  full:=prepare(csql)
+  assert(full!=nil)
+  defer sqlite3_finalize(full)
+  assert(bind_text(full,1,"absent") && bind_text(full,2,`"abs" OR "bse" OR "sen" OR "ent"`))
+  for sqlite3_step(full)==100 {
+   detail:=string(sqlite3_column_text(full,3))
+   if strings.contains(detail,"messages_fts VIRTUAL TABLE INDEX") do message_index=true
+   if strings.contains(detail,"memories_fts VIRTUAL TABLE INDEX") do memory_index=true
+   testing.expect(t,!strings.contains(detail,"SCAN m ") && detail!="SCAN m")
+  }
+  budget_stmt:=prepare(sql)
+  assert(budget_stmt!=nil)
+  defer sqlite3_finalize(budget_stmt)
+  assert(bind_text(budget_stmt,1,"qzxvjjk") && bind_text(budget_stmt,2,`"qzx" OR "zxv" OR "xvj" OR "vjj" OR "jjk"`))
+  if sql==CONTEXT_JSON do assert(bind_text(budget_stmt,4,"[]"))
+  assert(sqlite3_step(budget_stmt)==100)
+  // SQLITE_STMTSTATUS_FULLSCAN_STEP: a hidden 20k-row scan cannot pass this bound.
+  scans+=sqlite3_stmt_status(budget_stmt,1,0)
  }
  testing.expect(t,message_index && memory_index)
- budget_stmt:=prepare(CONTEXT_JSON)
- assert(budget_stmt!=nil)
- defer sqlite3_finalize(budget_stmt)
- assert(bind_text(budget_stmt,1,"qzxvjjk") && bind_text(budget_stmt,2,`"qzx" OR "zxv" OR "xvj" OR "vjj" OR "jjk"`))
- assert(sqlite3_step(budget_stmt)==100)
- // SQLITE_STMTSTATUS_FULLSCAN_STEP: a hidden 20k-row scan cannot pass this bound.
- testing.expect(t,sqlite3_stmt_status(budget_stmt,1,0)<5000)
+ testing.expect(t,scans<5000)
  // MATCH operators and quotes are literal user text, never a raw FTS expression.
  assert(conversation_context(`" OR * NOT (query)`)!=nil)
 }

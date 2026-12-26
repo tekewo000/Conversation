@@ -34,7 +34,7 @@ public final class MainActivity extends ComponentActivity {
     static native String nativeEditProfile(byte[] payload);
     static native String nativeLastError();
     static native String nativeContext(byte[] query);
-    private static native String nativeContextHybrid(byte[] query, long[] candidates);
+    static native String nativeContextHybrid(byte[] query, long[] candidates);
     private static native String nativeEmbeddingBatch(long afterId);
     static native String nativePendingJob();
     static native String nativeApplyJob(long id, byte[] payload);
@@ -197,7 +197,7 @@ public final class MainActivity extends ComponentActivity {
                 long[] ids = semanticMemory == null ? new long[0] : semanticMemory.search(search);
                 synchronized (storeGate) {
                     requireCurrentPerson();
-                    String result = nativeContextHybrid(bytes(ChatSession.query(search)), ids);
+                    String result = nativeContextHybrid(bytes(Recall.lookup(search)), ids);
                     if (result.isEmpty()) throw new java.io.IOException(nativeLastError());
                     return new JSONObject(result);
                 }

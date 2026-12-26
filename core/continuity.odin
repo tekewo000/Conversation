@@ -131,9 +131,11 @@ continuity_revision_valid :: proc(through_id: i64, state_text: string, delta:boo
     id,id_ok:=source.(json.Integer)
     if !id_ok || id<1 || i64(id)>through_id do return fail("Conversation evidence must be a saved message at or before the job boundary.")
     for previous in sources[:j] { if previous.(json.Integer)==id do return fail("Duplicate conversation evidence.") }
-    check:=prepare("SELECT role FROM messages WHERE id=?1 AND (id>=?2 OR id IN ("+CONTINUITY_SOURCES_SQL+") OR id IN ("+EPISODE_SOURCES_SQL+"))")
+    // A resumed thread may keep its own verified originals after leaving the
+    // six visible slots. Do not widen the boundary for other keys or groups.
+    check:=prepare("SELECT role FROM messages WHERE id=?1 AND (id>=?2 OR id IN ("+CONTINUITY_SOURCES_SQL+") OR id IN ("+EPISODE_SOURCES_SQL+") OR EXISTS(SELECT 1 FROM thread_index t,json_each(t.entry,'$.source_ids') s WHERE t.key=?3 AND s.value=?1))")
     if check==nil do return false
-    found:=bind_int(check,1,i64(id)) && bind_int(check,2,first) && sqlite3_step(check)==100
+    found:=bind_int(check,1,i64(id)) && bind_int(check,2,first) && (group!=0 || bind_text(check,3,string(entry["key"].(json.String)))) && sqlite3_step(check)==100
     if found && group==3 && !message_is_annotation(i64(id)) {
      if string(sqlite3_column_text(check,0))=="user" { users+=1; if i64(id)>=job_first do new_users+=1 }
      else { assistants+=1; if i64(id)>=job_first do new_assistants+=1 }
@@ -198,6 +200,10 @@ continuity_save :: proc(through_id: i64, value: json.Value, delta:bool=false) ->
  if !continuity_revision_valid(through_id,state) do return false
  compact:=episode_compact(state)
  if compact==nil do return false
+ // Keep changes that would never appear in a six-slot revision, including a
+ // resolution while six other topics are still open. Use the existing archive
+ // event format, so a restore can rebuild the same index in insertion order.
+ if delta && !save_displaced_threads(through_id,normalized,string(compact)) do return false
  stmt:=prepare("INSERT INTO continuity_revisions(through_id,state,created_at) VALUES(?1,?2,"+CONTINUITY_PUBLICATION_TIME+")")
  if stmt==nil do return false
  saved:=bind_int(stmt,1,through_id) && bind_text(stmt,2,string(compact)) && sqlite3_step(stmt)==101

@@ -63,6 +63,8 @@ clear_cache :: proc() {
 release_state :: proc() {
  archive_group=0
  clear_cache()
+ if context_stmt!=nil { sqlite3_finalize(context_stmt); context_stmt=nil }
+ if rank_stmt!=nil { sqlite3_finalize(rank_stmt); rank_stmt=nil }
  if db != nil do sqlite3_close(db)
  db = nil
  delete(directory)
@@ -280,7 +282,7 @@ initialize_database :: proc(storage_dir: cstring, supplied: SQLite) -> bool {
   }
  }
  if !execute(SCHEMA) || !execute("BEGIN IMMEDIATE") { release_state(); return false }
- if !execute(PERSON_SCHEMA) || !execute(PERSONA_SCHEMA) || !execute(CONTINUITY_SCHEMA) || !execute(ASSISTANT_STATE_SCHEMA) || !execute(EPISODE_SCHEMA) || !execute(REBUILD_SCHEMA) || !execute(ARCHIVE_SCHEMA) { execute("ROLLBACK"); release_state(); return false }
+ if !execute(PERSON_SCHEMA) || !execute(PERSONA_SCHEMA) || !execute(CONTINUITY_SCHEMA) || !execute(ASSISTANT_STATE_SCHEMA) || !execute(EPISODE_SCHEMA) || !execute(RECALL_SCHEMA) || !execute(REBUILD_SCHEMA) || !execute(ARCHIVE_SCHEMA) { execute("ROLLBACK"); release_state(); return false }
  initialized := scalar("SELECT count(*) FROM meta WHERE key='initialized' AND value='1'")
  search_ready:=scalar("SELECT count(*) FROM meta WHERE key='search_version' AND value='1'")
  if initialized < 0 || search_ready<0 || (initialized == 0 && !migrate_legacy()) ||
@@ -649,7 +651,7 @@ conversation_memories :: proc "c" (query: cstring) -> cstring {
 MEMORY_PROGRESS_JSON :: `json_object('processed_messages',(SELECT count(*) FROM messages WHERE id<=coalesce((SELECT min(first_id)-1 FROM jobs WHERE processed=0),(SELECT max(end_id) FROM jobs WHERE processed=1),0)),'total_messages',(SELECT count(*) FROM messages),'pending_jobs',(SELECT count(*) FROM jobs WHERE processed=0))`
 // Only the reply path binds ?3, including "[]" when semantic search is unavailable.
 // Keep the wider local window for the memory screen, extraction and query expansion.
-CONTEXT_JSON :: `WITH RECURSIVE query_grams(i,token) AS (
+RANK_MEMORIES :: `WITH RECURSIVE query_grams(i,token) AS (
  SELECT 1,substr(?1,1,3) UNION ALL SELECT i+1,substr(?1,i+1,3) FROM query_grams WHERE i<min(length(?1)-1,64)
 ), fts_hits AS MATERIALIZED (
  SELECT rowid AS id,rank AS score FROM memories_fts WHERE memories_fts MATCH ?2 ORDER BY rank LIMIT 48
@@ -665,33 +667,46 @@ CONTEXT_JSON :: `WITH RECURSIVE query_grams(i,token) AS (
  ((length(?1)<3 AND instr(lower(subject||' '||key||' '||text||' '||valid_from),lower(?1))>0) OR EXISTS(SELECT 1 FROM query_grams WHERE length(token)>=2 AND unicode(token)>127 AND instr(lower(recent.subject||' '||recent.key||' '||recent.text||' '||recent.valid_from),lower(substr(token,1,2)))>0))
 ), matched AS (
  SELECT m.id,min(h.score) AS score FROM memory_hits h JOIN memories m ON m.id=h.id
- WHERE EXISTS(SELECT 1 FROM memory_current c WHERE c.id=m.id) OR instr(?1,char(26132)) OR instr(?1,char(20197,21069)) OR instr(?1,char(21069)) OR instr(?1,char(24403,26178)) OR instr(?1,char(23653,27508)) OR instr(?1,char(12356,12388)) OR instr(lower(?1),'history') OR instr(lower(?1),'previous') OR ?1 GLOB '*[0-9][0-9][0-9][0-9]-[0-9]*'
+ WHERE NOT (`+THREAD_RECORD+`) AND (EXISTS(SELECT 1 FROM memory_current c WHERE c.id=m.id) OR `+HISTORY_INTENT+`)
  GROUP BY m.id ORDER BY score,m.id DESC LIMIT 12
 ), active_promises AS (
  SELECT id FROM memory_current WHERE kind='promise' AND status='active' ORDER BY id DESC LIMIT 4
 ), current_recent AS (
- SELECT id FROM memory_current WHERE ?3 IS NULL ORDER BY id DESC LIMIT 12
+ SELECT c.id FROM memory_current c CROSS JOIN memories m ON m.id=c.id WHERE ?3 IS NULL AND NOT (`+THREAD_RECORD+`) ORDER BY c.id DESC LIMIT 12
 ), retrieval_hits AS (
  SELECT id,1.0/(60+row_number() OVER(ORDER BY score,id DESC)) AS weight FROM matched
  UNION ALL SELECT m.id,1.0/(61+CAST(s.key AS INTEGER)) FROM json_each(coalesce(?3,'[]')) s JOIN memories m ON m.id=s.value
- WHERE EXISTS(SELECT 1 FROM memory_current c WHERE c.id=m.id)
-), prioritized AS (
- SELECT id,0 AS priority,-sum(weight) AS score FROM retrieval_hits GROUP BY id
+ WHERE EXISTS(SELECT 1 FROM memory_current c WHERE c.id=m.id) AND NOT (`+THREAD_RECORD+`)
+), `+ASSOCIATIONS+`, prioritized AS (
+ SELECT d.id,0 AS priority,-d.weight *
+  CASE WHEN ?3 IS NULL OR `+HISTORY_INTENT+` THEN 1.0
+       WHEN m.kind='promise' AND status='active' THEN 1.06
+       WHEN m.subject='quote' THEN 1.04
+       WHEN m.kind='interpretation' THEN 0.75
+       WHEN m.kind='promise' THEN 0.8 ELSE 1.0 END AS score
+ FROM direct d CROSS JOIN memories m ON m.id=d.id
+ UNION ALL SELECT id,0,-strength*0.94 FROM related
  UNION ALL SELECT id,1,0.0 FROM active_promises
  UNION ALL SELECT id,2,0.0 FROM current_recent
-), selected AS (
- SELECT m.*,EXISTS(SELECT 1 FROM memory_current c WHERE c.id=m.id) AS current FROM memories m
- JOIN (SELECT id,min(priority) AS priority,min(score) AS score FROM prioritized GROUP BY id ORDER BY priority,score,id DESC LIMIT 12) pick ON pick.id=m.id
- ORDER BY pick.priority,pick.score,m.id DESC
+)
+ SELECT json_group_array(json_array(id,priority)) FROM (
+  SELECT id,min(priority) AS priority,min(score) AS score FROM prioritized GROUP BY id ORDER BY priority,score,id DESC LIMIT 12
+ )`
+
+CONTEXT_JSON :: `WITH `+THREAD_HITS+`, prioritized AS MATERIALIZED (
+ SELECT json_extract(value,'$[0]') AS id,json_extract(value,'$[1]') AS priority,key AS score FROM json_each(?4)
+), selected AS NOT MATERIALIZED (
+ SELECT m.*,EXISTS(SELECT 1 FROM memory_current c WHERE c.id=m.id) AS current
+ FROM prioritized pick CROSS JOIN memories m ON pick.id=m.id ORDER BY pick.score
 ), memory_rows AS (
  SELECT json_object('id',id,'kind',kind,'actor',actor,'subject',subject,'key',key,'text',substr(text,1,512),'scope',scope,'certainty',certainty,'status',status,'valid_from',valid_from,'supersedes_id',supersedes_id,'current',json(CASE WHEN current THEN 'true' ELSE 'false' END),'hierarchy',json(`+EPISODE_HIERARCHY_JSON+`),'truncated',json(CASE WHEN length(text)>512 THEN 'true' ELSE 'false' END),'imported_sources',json(` + IMPORTED_SOURCES_JSON + `),'source_ids',json((SELECT json_group_array(message_id) FROM memory_sources WHERE memory_id=m.id))) AS row FROM selected m
 ), memory_budget AS (
  SELECT row,sum(length(CAST(row AS BLOB))+1) OVER(ROWS UNBOUNDED PRECEDING) AS bytes FROM memory_rows
 ), quote_sources AS (
- SELECT s.message_id AS id,min(p.score) AS score FROM selected m
- JOIN prioritized p ON p.id=m.id AND p.priority=0
- JOIN memory_sources s ON s.memory_id=m.id
- WHERE (m.kind='promise' OR (m.kind='event' AND m.subject='quote'))
+ SELECT s.message_id AS id,min(p.score) AS score FROM selected picked
+ JOIN prioritized p ON p.id=picked.id AND p.priority=0
+ JOIN memory_sources s ON s.memory_id=picked.id
+ WHERE (picked.kind='promise' OR (picked.kind='event' AND picked.subject='quote'))
  AND NOT EXISTS(SELECT 1 FROM message_annotations WHERE message_id=s.message_id)
  GROUP BY s.message_id ORDER BY score,s.message_id DESC LIMIT 4
 ), quote_rows AS (
@@ -704,7 +719,8 @@ CONTEXT_JSON :: `WITH RECURSIVE query_grams(i,token) AS (
 ), recent_messages AS (
  SELECT id FROM messages ORDER BY id DESC LIMIT CASE WHEN ?3 IS NULL THEN 61 ELSE 13 END
 ), referenced_messages AS MATERIALIZED (
- SELECT message_id AS id,5 AS priority FROM memory_sources WHERE memory_id IN (SELECT id FROM selected)
+ SELECT CAST(s.value AS INTEGER) AS id,1 AS priority FROM recalled r,json_each(r.entry,'$.source_ids') s
+ UNION ALL SELECT message_id,5 FROM memory_sources WHERE memory_id IN (SELECT id FROM selected)
  UNION ALL ` + CONTINUITY_REFERENCES_SQL + `
  UNION ALL SELECT CAST(s.value AS INTEGER),4 FROM selected m,json_each(`+EPISODE_HIERARCHY_JSON+`) a,json_each(a.value,'$.source_ids') s
 ), evidence_ids AS MATERIALIZED (
@@ -729,7 +745,7 @@ CONTEXT_JSON :: `WITH RECURSIVE query_grams(i,token) AS (
 ), message_budget AS (
  SELECT id,category,row,sum(length(CAST(row AS BLOB))+1) OVER(PARTITION BY category ORDER BY priority,id DESC ROWS UNBOUNDED PRECEDING) AS bytes FROM message_rows
 )
- SELECT json_object('person',json(` + PERSON_JSON + `),'persona',json(` + PERSONA_JSON + `),'profile_facts',json(` + PROFILE_FACTS_JSON + `),'continuity',json(` + CONTINUITY_JSON + `),'memory_progress',`+MEMORY_PROGRESS_JSON+`,'messages',json((SELECT json_group_array(json(row)) FROM (SELECT row FROM message_budget WHERE bytes<=CASE category WHEN 0 THEN 786432 ELSE 20000 END ORDER BY id))),'memories',json((SELECT json_group_array(json(row)) FROM memory_budget WHERE bytes<=10000)),'quotes',json((SELECT json_group_array(json(row)) FROM quote_budget WHERE bytes<=400000)))`
+ SELECT json_object('person',json(` + PERSON_JSON + `),'persona',json(` + PERSONA_JSON + `),'profile_facts',json(` + PROFILE_FACTS_JSON + `),'continuity',json(` + CONTINUITY_JSON + `),'recalled_threads',json((SELECT json_group_array(json(entry)) FROM recalled)),'memory_progress',`+MEMORY_PROGRESS_JSON+`,'messages',json((SELECT json_group_array(json(row)) FROM (SELECT row FROM message_budget WHERE bytes<=CASE category WHEN 0 THEN 786432 ELSE 20000 END ORDER BY id))),'memories',json((SELECT json_group_array(json(row)) FROM memory_budget WHERE bytes<=10000)),'quotes',json((SELECT json_group_array(json(row)) FROM quote_budget WHERE bytes<=400000)))`
 
 @(export)
 conversation_context :: proc "c" (query: cstring) -> cstring {
@@ -738,7 +754,7 @@ conversation_context :: proc "c" (query: cstring) -> cstring {
  text,match,ok:=search_arguments(query)
  if !ok do return nil
  defer delete(match)
- return json_query(CONTEXT_JSON,text,match)
+ return read_context(text,match)
 }
 @(export)
 conversation_memory_count :: proc "c" () -> i32 {
