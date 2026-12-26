@@ -7,6 +7,12 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.intl.LocaleList
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -35,19 +41,33 @@ internal val conversationColors = darkColorScheme(
     onErrorContainer = Color(0xFFFFDAD5),
 )
 
-private val defaultTypography = Typography()
-internal val conversationTypography = Typography(
-    titleLarge = defaultTypography.titleLarge.copy(lineHeight = 28.sp, letterSpacing = 0.sp),
-    titleMedium = defaultTypography.titleMedium.copy(letterSpacing = 0.sp),
-    titleSmall = defaultTypography.titleSmall.copy(letterSpacing = 0.sp),
-    bodyLarge = defaultTypography.bodyLarge.copy(lineHeight = 25.sp, letterSpacing = 0.sp),
-    bodyMedium = defaultTypography.bodyMedium.copy(lineHeight = 22.sp, letterSpacing = 0.sp),
-    labelLarge = defaultTypography.labelLarge.copy(letterSpacing = 0.sp),
-    labelMedium = defaultTypography.labelMedium.copy(letterSpacing = 0.sp),
+private val japaneseFont = FontFamily(Font(R.font.noto_sans_jp_regular))
+private val japanese = LocaleList("ja-JP")
+private val messageLineBreak = LineBreak.Simple.copy(strictness = LineBreak.Strictness.Strict)
+
+internal fun chatTextStyle(textSize: Int) = TextStyle(
+    fontFamily = japaneseFont, localeList = japanese, color = Color(0xFFFAF8F3),
+    fontSize = textSize.sp, lineHeight = (textSize * 1.6f).sp, letterSpacing = 0.sp,
+    textAlign = TextAlign.Start, lineBreak = messageLineBreak
 )
 
-private val assistantBubble = Color(0xFF493746)
-private val userBubble = Color(0xFF2A4142)
+private val defaultTypography = Typography()
+private fun TextStyle.japaneseUi() = copy(fontFamily = japaneseFont, localeList = japanese, letterSpacing = 0.sp)
+
+internal val conversationTypography = Typography(
+    titleLarge = defaultTypography.titleLarge.japaneseUi().copy(lineHeight = 30.sp),
+    titleMedium = defaultTypography.titleMedium.japaneseUi(),
+    titleSmall = defaultTypography.titleSmall.japaneseUi(),
+    bodyLarge = defaultTypography.bodyLarge.japaneseUi().copy(lineHeight = 26.sp),
+    bodyMedium = defaultTypography.bodyMedium.japaneseUi().copy(fontSize = 15.sp, lineHeight = 23.sp),
+    bodySmall = defaultTypography.bodySmall.japaneseUi().copy(fontSize = 13.sp, lineHeight = 20.sp),
+    labelLarge = defaultTypography.labelLarge.japaneseUi(),
+    labelMedium = defaultTypography.labelMedium.japaneseUi().copy(fontSize = 13.sp, lineHeight = 20.sp),
+    labelSmall = defaultTypography.labelSmall.japaneseUi().copy(fontSize = 13.sp, lineHeight = 19.sp),
+)
+
+private val assistantBubble = Color(0xFF24343F)
+private val userBubble = Color(0xFF23504E)
 private val assistantBubbleShape = RoundedCornerShape(6.dp, 18.dp, 18.dp, 18.dp)
 private val userBubbleShape = RoundedCornerShape(18.dp, 6.dp, 18.dp, 18.dp)
 

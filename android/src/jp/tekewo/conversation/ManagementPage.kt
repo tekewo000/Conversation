@@ -54,8 +54,6 @@ internal fun ManagementPage(
     backFocus: FocusRequester,
     onBack: () -> Unit,
     portrait: Bitmap?,
-    textSize: Int,
-    messageGap: Int,
     modifier: Modifier = Modifier,
     fields: @Composable () -> Unit
 ) {
@@ -95,9 +93,8 @@ internal fun ManagementPage(
                     panel.memoryState?.let { CurrentMemory(it) }
                     if (panel.key == "recent" && panel.blocks.isNotEmpty()) Transcript(panel.blocks)
                     else panel.blocks.forEach { block -> PageBlock(block) }
-                    if (panel.preview) DisplayPreview(textSize, messageGap)
+                    panel.displaySettings?.let { DisplayControls(it) }
                     fields()
-                    panel.sliders.forEach { setting -> DisplaySlider(setting) }
                     if (panel.rows.isNotEmpty()) PageRows(panel)
                 }
             }
@@ -255,23 +252,28 @@ private fun PageRows(panel: ComposeUi.Panel) {
 }
 
 @Composable
-private fun DisplayPreview(textSize: Int, messageGap: Int) {
-    val style = chatTextStyle(textSize)
-    Column(Modifier.fillMaxWidth().padding(bottom = 20.dp).background(pageSurface, RoundedCornerShape(30.dp)).padding(12.dp)) {
-        Text("プレビュー", color = pageMuted, style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.padding(bottom = 12.dp).semantics { heading() })
+private fun DisplayControls(settings: ComposeUi.DisplaySettings) {
+    Column(Modifier.fillMaxWidth().clip(pageShape).dialogueBackground().padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("雨が上がったら、少し歩いてみない？", style = chatTextStyle(settings.fullscreen.value))
+    }
+    DisplaySlider(settings.fullscreen)
+    val style = chatTextStyle(settings.chat.value)
+    Column(Modifier.fillMaxWidth().padding(top = 16.dp).background(pageSurface, pageShape).padding(12.dp)) {
         Text("おかえり。今日どうだった？", style = style,
             modifier = Modifier.widthIn(max = 360.dp).messageBubble(user = false))
-        Spacer(Modifier.height(messageGap.dp))
+        Spacer(Modifier.height(settings.gap.value.dp))
         Text("聞いてほしいことがあるよ。", style = style,
             modifier = Modifier.align(Alignment.End).widthIn(max = 360.dp)
                 .messageBubble(user = true))
     }
+    DisplaySlider(settings.chat)
+    HorizontalDivider(color = pageRule)
+    DisplaySlider(settings.gap)
 }
 
 @Composable
 private fun DisplaySlider(setting: ComposeUi.Setting) {
-    HorizontalDivider(color = pageRule)
     Row(Modifier.fillMaxWidth().padding(top = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(setting.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)

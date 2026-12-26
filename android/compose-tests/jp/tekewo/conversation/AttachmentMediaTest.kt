@@ -146,7 +146,7 @@ class AttachmentMediaTest {
                 .put(JSONObject().put("id", 1).put("role", "user").put("text", ref.markdown()))
                 .put(JSONObject().put("id", 2).put("role", "assistant").put("text", ref.markdown()))).toString())
         }
-        compose.onNodeWithContentDescription("会話履歴").performClick()
+        compose.onNodeWithContentDescription("チャットに切り替え").performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasContentDescription("緑の画像")).fetchSemanticsNodes().size == 2 }
         compose.onAllNodes(hasContentDescription("緑の画像")).fetchSemanticsNodes().forEach {
             assertEquals(2f, it.boundsInRoot.width / it.boundsInRoot.height, 0.03f)

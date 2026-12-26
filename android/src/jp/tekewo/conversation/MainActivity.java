@@ -100,6 +100,7 @@ public final class MainActivity extends ComponentActivity {
     private static final int DEFAULT_TEXT_SIZE = 16;
     private static final int REQUEST_INITIATIVE_NOTIFICATIONS = 85;
     private int textSize = DEFAULT_TEXT_SIZE;
+    private int fullscreenTextSize = DEFAULT_TEXT_SIZE;
     private int messageGap = 12;
 
     @Override public void onCreate(Bundle state) {
@@ -108,6 +109,7 @@ public final class MainActivity extends ComponentActivity {
         if (state != null) pendingRecoveryPersonId = state.getString("recovery_person", "");
         if (state != null) pendingAttachmentPersonId = state.getString("attachment_person", "");
         textSize = Math.max(16, Math.min(28, getPreferences(MODE_PRIVATE).getInt("text_size", DEFAULT_TEXT_SIZE)));
+        fullscreenTextSize = Math.max(12, Math.min(28, getPreferences(MODE_PRIVATE).getInt("fullscreen_text_size", textSize)));
         messageGap = Math.max(8, Math.min(24, getPreferences(MODE_PRIVATE).getInt("message_gap", 12)));
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
@@ -121,7 +123,8 @@ public final class MainActivity extends ComponentActivity {
                 & ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
         compose = new ComposeUi(this, this::showHistoryMenu, this::sendMessage, first -> {
             pageFirst = first; armInitiative(false); refreshMessages();
-        });
+        }, getPreferences(MODE_PRIVATE).getBoolean("chat_mode", false),
+            chat -> getPreferences(MODE_PRIVATE).edit().putBoolean("chat_mode", chat).apply());
         compose.setOnPageChanged(key -> {
             memoryView = key.equals("memory") ? 1 : key.equals("recent") ? 2 : key.equals("episodes") ? 3
                     : key.startsWith("episode:") ? 4 : 0;
@@ -1920,27 +1923,33 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void applyTypography() {
-        compose.setTextSize(textSize); compose.setMessageGap(messageGap);
+        compose.setFullscreenTextSize(fullscreenTextSize);
+        compose.setTextSize(textSize);
+        compose.setMessageGap(messageGap);
     }
 
     private void saveDisplaySettings() {
-        getPreferences(MODE_PRIVATE).edit().putInt("text_size", textSize).putInt("message_gap", messageGap).apply();
+        getPreferences(MODE_PRIVATE).edit().putInt("fullscreen_text_size", fullscreenTextSize)
+                .putInt("text_size", textSize).putInt("message_gap", messageGap).apply();
     }
 
     private void showDisplaySettings() {
         ComposeUi.Panel panel = page("表示設定", "display", false);
-        panel.message = "チャットの読みやすさを調整します。変更は自動で保存されます。";
-        panel.preview = true;
-        ComposeUi.Setting font = new ComposeUi.Setting("文字サイズ", 16, 28, textSize, value -> {
+        panel.message = "文字サイズは画面ごとに自動保存されます。";
+        ComposeUi.Setting fullscreen = new ComposeUi.Setting("全画面の文字サイズ", 12, 28, fullscreenTextSize, value -> {
+            fullscreenTextSize = value; applyTypography(); saveDisplaySettings();
+        });
+        ComposeUi.Setting font = new ComposeUi.Setting("チャットの文字サイズ", 16, 28, textSize, value -> {
             textSize = value; applyTypography(); saveDisplaySettings();
         });
         ComposeUi.Setting gap = new ComposeUi.Setting("メッセージの間隔", 8, 24, messageGap, value -> {
             messageGap = value; applyTypography(); saveDisplaySettings();
         });
-        panel.sliders.add(font); panel.sliders.add(gap);
+        panel.displaySettings = new ComposeUi.DisplaySettings(fullscreen, font, gap);
         ComposeUi.Row reset = new ComposeUi.Row("標準に戻す", () -> {
-            textSize = DEFAULT_TEXT_SIZE; messageGap = 12;
-            font.setValue(textSize); gap.setValue(messageGap); applyTypography(); saveDisplaySettings();
+            fullscreenTextSize = textSize = DEFAULT_TEXT_SIZE; messageGap = 12;
+            fullscreen.setValue(fullscreenTextSize); font.setValue(textSize); gap.setValue(messageGap);
+            applyTypography(); saveDisplaySettings();
         }, 4);
         reset.dismiss = false; panel.rows.add(reset); compose.showPage(panel);
     }

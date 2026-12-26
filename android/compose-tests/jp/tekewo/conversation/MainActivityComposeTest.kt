@@ -65,6 +65,25 @@ class MainActivityComposeTest {
         compose.activityRule.scenario.recreate()
     }
 
+    @Test fun conversationModeSurvivesRecreationInBothDirections() {
+        val preferences = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
+        val previous = preferences.getBoolean("chat_mode", false)
+        try {
+            preferences.edit().putBoolean("chat_mode", false).commit()
+            createManagementPerson("小春")
+            compose.onNodeWithText("チャット").performClick()
+            compose.onNodeWithContentDescription("メッセージ入力").performTextInput("書きかけの返事")
+            compose.activityRule.scenario.recreate()
+            compose.onNodeWithContentDescription("メッセージ入力").assertTextContains("書きかけの返事")
+            compose.onNodeWithText("全画面").performClick()
+            compose.activityRule.scenario.recreate()
+            compose.onNodeWithText("チャット").assertIsDisplayed()
+            compose.onNodeWithContentDescription("メッセージ入力").assertTextContains("書きかけの返事")
+        } finally {
+            preferences.edit().putBoolean("chat_mode", previous).commit()
+        }
+    }
+
     @Test fun displayNameCanBeEditedWithoutReplacingThePersonOrDraft() {
         createManagementPerson()
         val before=PersonRegistry(context.filesDir).active()!!
@@ -387,7 +406,8 @@ class MainActivityComposeTest {
         compose.onNodeWithText("画像生成API").assertIsDisplayed()
         captureScreen("management-settings.png")
         compose.onNodeWithText("表示設定").performClick()
-        compose.onNodeWithContentDescription("文字サイズ").assertExists()
+        compose.onNodeWithContentDescription("全画面の文字サイズ").assertExists()
+        compose.onNodeWithContentDescription("チャットの文字サイズ").assertExists()
         captureScreen("management-display.png")
         compose.onNodeWithContentDescription("戻る").performClick()
         compose.onNodeWithText("画像生成API").assertIsDisplayed()
@@ -1088,15 +1108,39 @@ class MainActivityComposeTest {
         compose.onNodeWithContentDescription("メニュー").performClick()
         compose.onNodeWithText("設定").performClick()
         compose.onNodeWithText("表示設定").performClick()
-        compose.onNodeWithContentDescription("文字サイズ")
-            .performSemanticsAction(SemanticsActions.SetProgress) { it(22f) }
-        compose.onNodeWithContentDescription("メッセージの間隔")
-            .performSemanticsAction(SemanticsActions.SetProgress) { it(18f) }
-        compose.onNodeWithContentDescription("戻る").performClick()
-        compose.activityRule.scenario.recreate()
-        compose.runOnIdle {
+        val previousFullscreen = preferences.all["fullscreen_text_size"] as? Int
+        try {
+            compose.onNodeWithContentDescription("全画面の文字サイズ")
+                .performSemanticsAction(SemanticsActions.SetProgress) { it(14f) }
+            compose.onNodeWithContentDescription("チャットの文字サイズ")
+                .performSemanticsAction(SemanticsActions.SetProgress) { it(22f) }
+            compose.onNodeWithContentDescription("メッセージの間隔")
+                .performSemanticsAction(SemanticsActions.SetProgress) { it(18f) }
+            captureScreen("display-independent.png")
+            compose.onNodeWithContentDescription("戻る").performClick()
+            compose.activityRule.scenario.recreate()
+            assertEquals(14, preferences.getInt("fullscreen_text_size", 0))
             assertEquals(22, preferences.getInt("text_size", 0))
             assertEquals(18, preferences.getInt("message_gap", 0))
+            compose.onNodeWithContentDescription("メニュー").performClick()
+            compose.onNodeWithText("設定").performClick()
+            compose.onNodeWithText("表示設定").performClick()
+            fun checkValues(fullscreen: Float, chat: Float, gap: Float) {
+                for ((label, value) in listOf("全画面の文字サイズ" to fullscreen, "チャットの文字サイズ" to chat, "メッセージの間隔" to gap)) {
+                    val node = compose.onNodeWithContentDescription(label).fetchSemanticsNode()
+                    assertEquals(value, node.config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo].current)
+                }
+            }
+            checkValues(14f, 22f, 18f)
+            compose.onNodeWithText("標準に戻す").performScrollTo().performClick()
+            checkValues(16f, 16f, 12f)
+            assertEquals(16, preferences.getInt("fullscreen_text_size", 0))
+            compose.activityRule.scenario.recreate()
+        } finally {
+            val editor = preferences.edit()
+            if (previousFullscreen == null) editor.remove("fullscreen_text_size")
+            else editor.putInt("fullscreen_text_size", previousFullscreen)
+            editor.commit()
         }
         compose.onNodeWithContentDescription("メッセージ入力")
             .assertTextContains("合成テストの下書き 😀")

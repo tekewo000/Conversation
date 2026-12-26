@@ -26,7 +26,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,11 +70,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextDecoration
@@ -99,16 +97,12 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val chatFont = FontFamily(Font(R.font.noto_sans_jp_regular))
-
-internal fun chatTextStyle(textSize: Int) = TextStyle(
-    color = Color.White, fontSize = textSize.sp,
-    fontFamily = chatFont, lineHeight = (textSize * 1.45f).sp, letterSpacing = 0.sp
-)
+private val historyPortraitWidth = 60.dp
 
 /** Observable UI only; the activity retains storage, authentication and network work. */
 class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
-                private val onSend: Runnable, private val onPage: IntConsumer) {
+                private val onSend: Runnable, private val onPage: IntConsumer,
+                initialChatMode: Boolean = false, private val onChatModeChanged: Consumer<Boolean>? = null) {
     var enabled by mutableStateOf(false)
     var sending by mutableStateOf(false)
     private val draftField = TextFieldState()
@@ -129,13 +123,15 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
     private var replying by mutableStateOf(false)
     private var replyKey = 0L
     var textSize by mutableIntStateOf(16)
+    var fullscreenTextSize by mutableIntStateOf(16)
     var messageGap by mutableIntStateOf(12)
     var failure by mutableStateOf("")
     var personName by mutableStateOf("")
     var personIcon by mutableStateOf<Bitmap?>(null)
     var onIcon by mutableStateOf<Runnable?>(null)
     var onChoosePerson by mutableStateOf<Runnable?>(null)
-    private var history by mutableStateOf(false)
+    private var chatMode by mutableStateOf(initialChatMode)
+    private val chatList = LazyListState()
     private var currentEmotion by mutableStateOf("")
     private var messages by mutableStateOf(emptyList<Message>())
     private var first by mutableIntStateOf(0)
@@ -145,7 +141,8 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
     var onPageChanged: Consumer<String>? = null
     var onInitiativeAvailabilityChanged: Consumer<Boolean>? = null
     val initiativeAvailable: Boolean
-        get() = !history && !hasDraft && attachments.isBlank() && !generateImages && pages.isEmpty() && panel == null
+        get() = (!chatMode || (!chatList.canScrollBackward && !chatList.isScrollInProgress && first + messages.size >= total))
+            && !hasDraft && attachments.isBlank() && !generateImages && pages.isEmpty() && panel == null
     val pageKey: String get() = pages.lastOrNull()?.key ?: ""
     var pageVersion = 0
         private set
@@ -178,8 +175,7 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
         @JvmField var onDismiss: Runnable? = null
         @JvmField val rows = mutableListOf<Row>()
         @JvmField val fields = mutableListOf<Field>()
-        @JvmField val sliders = mutableListOf<Setting>()
-        @JvmField var preview = false
+        @JvmField var displaySettings: DisplaySettings? = null
     }
     class Block @JvmOverloads constructor(@JvmField val title: String, @JvmField val text: String,
         @JvmField val markdown: Boolean = false, @JvmField val action: Runnable? = null)
@@ -204,6 +200,7 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                   value: Int, @JvmField val change: IntConsumer) {
         var value by mutableIntStateOf(value)
     }
+    class DisplaySettings(val fullscreen: Setting, val chat: Setting, val gap: Setting)
     private data class Message(val id: Long, val role: String, val text: String, val key: Long = id, val annotation: String = "")
 
     init {
@@ -254,9 +251,13 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
         pages.removeAt(pages.lastIndex); pageVersion++; onPageChanged?.accept(pageKey)
         pages.lastOrNull()?.onResume?.run()
     }
-    fun scrollToLatest() { history = false; pageDirection = 0; scrollTarget = 0; scrollRequest++ }
+    fun scrollToLatest() { pageDirection = 0; scrollTarget = 0; scrollRequest++ }
 
-    private fun leaveHistory() {
+    private fun switchMode(chat: Boolean) {
+        if (chatMode == chat) return
+        chatMode = chat
+        onChatModeChanged?.accept(chat)
+        if (chat) return
         scrollToLatest()
         // A page request can still be in flight even if the last snapshot was current.
         onPage.accept(-1)
@@ -322,23 +323,22 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
         }
         BackHandler(enabled = panel == null, onBack = ::back)
         ManagementPage(value, backFocus, ::back, personIcon.takeIf { value.subtitle == personName || value.key == "profile" },
-            textSize, messageGap, Modifier.then(if (panel != null) Modifier.clearAndSetSemantics { } else Modifier)) {
+            Modifier.then(if (panel != null) Modifier.clearAndSetSemantics { } else Modifier)) {
             PanelFields(value.fields)
         }
     }
 
     @Composable private fun ChatContent() {
-        BackHandler(enabled = history && pages.isEmpty() && panel == null, onBack = ::leaveHistory)
-        val list = rememberLazyListState()
-        LaunchedEffect(scrollRequest, history) {
-            if (history && scrollRequest > 0) list.scrollToItem(scrollTarget)
+        val list = chatList
+        LaunchedEffect(scrollRequest, chatMode) {
+            if (chatMode && scrollRequest > 0) list.scrollToItem(scrollTarget)
         }
         // A reply follows the bottom only while the reader is already there.
         LaunchedEffect(messages.lastOrNull()?.id, replying) {
-            if (history && list.firstVisibleItemIndex <= 1) list.scrollToItem(0)
+            if (chatMode && list.firstVisibleItemIndex <= 1) list.scrollToItem(0)
         }
         Surface(Modifier.fillMaxSize(), color = Color(0xff102729)) {
-            Column(Modifier.fillMaxSize().then(if (history) Modifier.background(MaterialTheme.colorScheme.background)
+            Column(Modifier.fillMaxSize().then(if (chatMode) Modifier.background(MaterialTheme.colorScheme.background)
                 else Modifier.dialogueBackground()).safeDrawingPadding().imePadding()) {
                 ChatHeader()
                 if (failure.isNotEmpty()) {
@@ -350,19 +350,26 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                     }
                 }
                 BoxWithConstraints(Modifier.weight(1f).widthIn(max = 680.dp).fillMaxWidth().align(Alignment.CenterHorizontally)) {
-                    if (!history) {
+                    if (!chatMode) {
                         CurrentTurn()
                         return@BoxWithConstraints
                     }
-                    val messageWidth = (maxWidth - 40.dp).coerceAtLeast(0.dp)
+                    val messageWidth = (maxWidth - 32.dp).coerceAtLeast(0.dp)
                     val latest = first + messages.size >= total
                     val latestAssistant = if (latest) messages.lastOrNull { it.role == "assistant" }?.id else null
                     val pending = latest && (replying || streaming.isNotEmpty())
                     val visible = if (pending) {
                         listOf(Message(-1, "assistant", streaming, if (replying) replyKey else Long.MIN_VALUE)) + messages.asReversed()
                     } else messages.asReversed()
+                    if (visible.isEmpty() && total == 0) {
+                        Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
+                            EmptyConversation()
+                        }
+                        return@BoxWithConstraints
+                    }
                     LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true,
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(messageGap.dp)) {
                         if (!latest) item("newer") {
                             TextButton(onClick = {
@@ -372,7 +379,7 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                         }
                         items(visible, key = { it.key }) { message ->
                             val user = message.role == "user"
-                            val bubbleWidth = if (user) messageWidth * 0.8f else (messageWidth - 52.dp).coerceAtLeast(0.dp)
+                            val bubbleWidth = if (user) messageWidth * 0.8f else (messageWidth - historyPortraitWidth).coerceAtLeast(0.dp)
                             MessageText(message.text, user, bubbleWidth,
                                 emotion = if (message.id == latestAssistant) currentEmotion else "",
                                 typing = message.id == -1L && message.text.isEmpty(), annotation = message.annotation)
@@ -390,6 +397,15 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
         }
     }
 
+    @Composable private fun EmptyConversation() {
+        if (personName.isBlank()) {
+            Text("会話相手を選びましょう", style = MaterialTheme.typography.titleMedium)
+            onChoosePerson?.let { action ->
+                FilledTonalButton(onClick = { action.run() }) { Text("人物を選ぶ・追加する") }
+            }
+        } else Text("最初のひとことをどうぞ", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+
     @Composable private fun CurrentTurn() {
         if (first + messages.size < total) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -399,22 +415,17 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
         val last = messages.lastOrNull()
         val turn = if (pending) Message(-1, "assistant", streaming, replyKey) else last
         val assistant = turn?.role == "assistant"
-        DialogueStage(personName, personIcon, onIcon, pending, turn?.key,
+        DialogueStage(personName, personIcon, onIcon, pending, turn?.key, fullscreenTextSize.sp,
             if (assistant && !pending) currentEmotion else "",
-            onHistory = { history = true }) {
+            onChat = { switchMode(true) }) {
             when {
-                turn == null && personName.isBlank() -> {
-                    Text("会話相手を選びましょう", style = MaterialTheme.typography.titleMedium)
-                    onChoosePerson?.let { action ->
-                        FilledTonalButton(onClick = { action.run() }) { Text("人物を選ぶ・追加する") }
-                    }
-                }
-                turn == null -> Text("最初のひとことをどうぞ", color = Color(0xffc7d6d1))
+                turn == null -> EmptyConversation()
                 pending && turn.text.isEmpty() -> {
                     TypingIndicator()
                     if (last?.role == "user") {
                         val prompt = remember(last) { AttachmentFiles.withoutReferences(last.text) }
                         if (prompt.isNotBlank()) Text(prompt, color = Color(0xffc7d6d1), maxLines = 2,
+                            style = chatTextStyle(fullscreenTextSize),
                             overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                     }
                 }
@@ -426,7 +437,7 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                     }, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
                     SelectionContainer {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MessageBody(turn.text, dialogue = true)
+                            MessageBody(turn.text, fullscreenTextSize)
                         }
                     }
                 }
@@ -440,14 +451,14 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
         val colors = MaterialTheme.colorScheme
         val profileAction = onIcon.takeIf { enabled && personName.isNotBlank() }
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            Box(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                Row(Modifier.fillMaxWidth().padding(end = 100.dp).heightIn(min = 48.dp)
+            Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                Row(Modifier.weight(1f).heightIn(min = 48.dp)
                     .then(if (profileAction == null) Modifier else Modifier
                         .clickable(role = Role.Button) { profileAction.run() }
                         .semantics { contentDescription = "会話相手のプロフィールを開く" })
                     .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (history && personName.isNotBlank()) {
+                    if (chatMode && personName.isNotBlank()) {
                         PersonPortrait(Modifier.size(36.dp))
                     }
                     Text(personName.ifBlank { "会話" }, Modifier.semantics { heading() },
@@ -455,16 +466,19 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                IconButton(onClick = {
+                val destination = if (chatMode) "全画面" else "チャット"
+                TextButton(onClick = {
                     keyboard?.hide(); focus.clearFocus()
-                    if (history) leaveHistory() else history = true
-                }, modifier = Modifier.align(Alignment.TopEnd).padding(end = 48.dp).size(48.dp)) {
-                    Icon(if (history) ConversationIcons.Back else ConversationIcons.History,
-                        contentDescription = if (history) "会話に戻る" else "会話履歴", tint = colors.onSurface)
+                    switchMode(!chatMode)
+                }, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "${destination}に切り替え" }) {
+                    Icon(if (chatMode) ConversationIcons.Fullscreen else ConversationIcons.menu(0),
+                        contentDescription = null, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(destination, maxLines = 1)
                 }
                 IconButton(
                     onClick = { keyboard?.hide(); focus.clearFocus(); attachmentMenu = false; onMenu.run() },
-                    modifier = Modifier.align(Alignment.TopEnd).size(48.dp).focusRequester(menuFocus),
+                    modifier = Modifier.size(48.dp).focusRequester(menuFocus),
                     colors = IconButtonDefaults.iconButtonColors(contentColor = colors.onSurface),
                 ) {
                     Icon(ConversationIcons.Menu, contentDescription = "メニュー")
@@ -517,7 +531,7 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                 }
             }
             Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
-                .background(if (history) colors.surfaceContainer else Color(0xff203537), composerShape)
+                .background(if (chatMode) colors.surfaceContainer else Color(0xff203537), composerShape)
                 .border(if (focused) 2.dp else 1.dp, if (focused) colors.primary else Color(0xff637877), composerShape)
                 .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
@@ -536,7 +550,7 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                     decorator = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             val empty by remember { derivedStateOf(structuralEqualityPolicy()) { draftField.text.isEmpty() } }
-                            if (empty) Text(if (history) "メッセージ" else "返事を書く…", Modifier.clearAndSetSemantics { },
+                            if (empty) Text(if (chatMode) "メッセージ" else "返事を書く…", Modifier.clearAndSetSemantics { },
                                 color = colors.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyLarge,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -592,7 +606,7 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
                                        typing: Boolean = false, annotation: String = "") {
         if (annotation.isNotEmpty()) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(if (annotation == "scene") "情景 · 返信なし" else "メタ · 返信なし", fontSize = 12.sp,
+                Text(if (annotation == "scene") "情景 · 返信なし" else "メタ · 返信なし", style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 4.dp))
                 SelectionContainer { MessageBody(text) }
             }
@@ -601,15 +615,16 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
         Box(Modifier.fillMaxWidth(), contentAlignment = if (user) Alignment.TopEnd else Alignment.TopStart) {
             Row {
                 if (!user) {
-                    Column(Modifier.width(52.dp), horizontalAlignment = Alignment.Start) {
+                    Column(Modifier.width(historyPortraitWidth).padding(end = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
                         PersonPortrait(Modifier.size(48.dp).clip(CircleShape)
                             .clickable(enabled = onIcon != null, role = Role.Button) { onIcon?.run() }
                             .semantics { contentDescription = "${personName.ifBlank { "会話相手" }}のプロフィールを見る" }
                             .padding(6.dp))
                         if (emotion.isNotBlank()) {
-                            Text(emotion, Modifier.width(48.dp).padding(start = 2.dp, end = 2.dp, top = 2.dp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
+                            Text(emotion, Modifier.fillMaxWidth().padding(top = 2.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelSmall,
                                 textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis)
                         }
                     }
@@ -638,7 +653,8 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
         }
     }
 
-    @Composable private fun MessageBody(text: String, dialogue: Boolean = false) {
+    @Composable private fun MessageBody(text: String, size: Int = textSize) {
+        val style = chatTextStyle(size)
         val directory = mediaDirectory
         val rendered by produceState(text, text, directory) {
             value = if (directory != null && text.contains("![") && text.contains("(https://"))
@@ -646,11 +662,10 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
             else text
         }
         val body = remember(rendered) { AttachmentFiles.withoutReferences(rendered) }
-        val style = if (dialogue) dialogueTextStyle(textSize) else chatTextStyle(textSize)
         if (body.isNotEmpty()) Markdown(
             markdownState = rememberMarkdownState(body, retainState = true),
             modifier = Modifier,
-            colors = markdownColor(text = Color.White),
+            colors = markdownColor(text = style.color),
             annotator = markdownAnnotator(markdownAnnotatorConfig(eolAsNewLine = true)),
             typography = markdownTypography(
                 h1 = style.copy(fontSize = style.fontSize * 1.6f, lineHeight = style.lineHeight * 1.6f, fontWeight = FontWeight.Bold),
