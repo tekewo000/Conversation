@@ -83,6 +83,18 @@ final class PcClient implements AutoCloseable {
         try (Connection connection = new Connection()) { return connection.call(command); }
     }
 
+    PcSettings settings() throws Exception { return settings(false); }
+
+    PcSettings settings(boolean refreshModels) throws Exception {
+        JSONObject command = new JSONObject().put("op", "settings_get");
+        if (refreshModels) command.put("refresh_models", true);
+        return PcSettings.read(call(command));
+    }
+
+    PcSettings saveSettings(PcSettings settings) throws Exception {
+        return PcSettings.read(call(settings.saveCommand()));
+    }
+
     JSONObject turn(String person, String op, int after, String text, java.util.function.Consumer<JSONObject> listener) throws Exception {
         try (Connection connection = new Connection()) {
             return connection.stream(command(person, op).put("after", after).put("text", text), listener);
@@ -135,11 +147,14 @@ final class PcClient implements AutoCloseable {
 
     private static JSONObject checked(JSONObject response) throws IOException {
         if (response.optString("event").equals("error")) {
+            if (response.optString("code").equals("settings_conflict")) throw new SettingsConflict();
             String detail = response.optString("text");
             throw new IOException(detail.isEmpty() ? "PC で処理できませんでした。" : detail);
         }
         return response;
     }
+
+    static final class SettingsConflict extends IOException {}
 
     @Override public void close() {
         synchronized (sockets) {

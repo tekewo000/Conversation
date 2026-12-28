@@ -78,6 +78,7 @@ public final class MainActivity extends ComponentActivity {
     private String gitStatus = "";
     private PcHandoff handoff;
     private volatile PcClient pc;
+    private PcSettingsPage pcSettingsPage;
     private volatile boolean pcOwned;
     private volatile boolean localFrozen;
     private boolean pcReady, pcDraftLoaded, pcDraftConnected, pcMigrating, pcPendingReply, pcReplying;
@@ -140,6 +141,7 @@ public final class MainActivity extends ComponentActivity {
             pageFirst = first; armInitiative(false); refreshMessages();
         }, getPreferences(MODE_PRIVATE).getBoolean("chat_mode", false),
             chat -> getPreferences(MODE_PRIVATE).edit().putBoolean("chat_mode", chat).apply());
+        pcSettingsPage = new PcSettingsPage(compose, this::openUsage);
         compose.setOnPageChanged(key -> {
             memoryView = key.equals("memory") ? 1 : key.equals("recent") ? 2 : key.equals("episodes") ? 3
                     : key.startsWith("episode:") ? 4 : 0;
@@ -896,6 +898,8 @@ public final class MainActivity extends ComponentActivity {
         panel.rows.add(section("会話と画像", entry("モデルと応答", "会話と記憶整理のモデル", 0, this::showResponseSettings)));
         panel.rows.add(section("会話と画像", entry("画像生成API", "画像生成だけに使う有料API", 3, this::showImageApiSettings)));
         panel.rows.add(section("会話と画像", entry("人物から話しかける", "自発メッセージ・通知", -1, this::showInitiativeSettings)));
+        } else if (pcOwned) {
+            panel.rows.add(section("会話と記憶", entry("モデルと応答", "PC の会話用・記憶整理用モデル", 0, this::showPcSettings)));
         }
         panel.rows.add(section("読みやすさ", entry("表示設定", "文字サイズ・メッセージの間隔", 4, this::showDisplaySettings)));
         panel.rows.add(section("アプリ情報", new ComposeUi.Row("ライセンス",()->{
@@ -913,6 +917,7 @@ public final class MainActivity extends ComponentActivity {
         if (!pcStatus.isEmpty()) panel.blocks.add(new ComposeUi.Block("接続状況", pcStatus));
         if (!pcDraftSyncStatus.isEmpty()) panel.blocks.add(new ComposeUi.Block("下書き", pcDraftSyncStatus));
         if (!pcConnectionHost.isEmpty()) panel.blocks.add(new ComposeUi.Block("接続先", pcConnectionHost));
+        if (pc != null) panel.rows.add(entry("PC のモデルと応答", "会話と記憶整理のモデル・Effort・Fast", 0, this::showPcSettings));
         panel.rows.add(entry(pc == null ? "接続先を設定" : "接続情報を設定", "PC の Tailscale IPv4 と端末接続用トークン", 5, this::editPcConnection));
         PersonRegistry.Person person = activePerson;
         if (pcMigrating) panel.loading = true;
@@ -926,6 +931,8 @@ public final class MainActivity extends ComponentActivity {
         }
         compose.showPage(panel);
     }
+
+    private void showPcSettings() { pcSettingsPage.show(pc); }
 
     private void editPcConnection() {
         if (pcMigrating || busy) return;
@@ -2429,6 +2436,7 @@ public final class MainActivity extends ComponentActivity {
         syncTimer.removeCallbacks(autoSync);
         syncTimer.removeCallbacks(pcPoll);
         if (pc != null) pc.close();
+        if (pcSettingsPage != null) pcSettingsPage.close();
         if (session != null) session.cancel();
         if (semanticMemory != null) semanticMemory.close();
         if (connection != null) connection.cancel();
@@ -2499,10 +2507,12 @@ public final class MainActivity extends ComponentActivity {
         refreshMessages();
         armInitiative(true);
         armPcPoll();
+        pcSettingsPage.setResumed(true);
     }
 
     @Override public void onPause() {
         resumed = false;
+        pcSettingsPage.setResumed(false);
         armInitiative(false);
         armPcPoll();
         if (connection != null) connection.setForeground(false);

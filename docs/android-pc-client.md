@@ -1,9 +1,17 @@
 # Android の PC 接続
 
-1. [Windows のホスト](../daemon/README.md)を Tailscale IPv4 で起動し、`--pair` が発行する端末接続用トークンを用意します。
+1. [Windows のホスト](../daemon/START.md)を Tailscale IPv4 で起動し、「端末トークンをコピー」で端末接続用トークンを用意します。
 2. Android の「管理」から「設定」→「PC 接続」を開き、PC の Tailscale IPv4 とトークンを入力します。ポートを省略すると `48650` を使います。アプリが PC を認証してから接続情報を Android Keystore で保護します。
 3. 引き継ぐ人物を Android で選び、「この人物を PC に引き継ぐ」を実行します。PC が保存内容を検証した後に、その人物の会話・記憶・添付・下書き・GitHub バックアップ担当が PC に切り替わります。端末に残したい人物はそのまま利用できます。
-4. GitHub に保存する人物は、「PC 接続」または「バックアップ」の「人物 ID をコピー」を使い、PC 側でその人物用の GitHub トークンを設定します。移行対象には保存先と確認済みの進捗が含まれます。Android の GitHub トークンや ChatGPT のログイン情報は移行対象外です。
+4. GitHub に保存する人物は、PC 版 0.12.2 以降の「GitHub バックアップ」で人物を選び、GitHub トークンを設定します。移行対象には保存先と確認済みの進捗が含まれます。Android の GitHub トークンや ChatGPT のログイン情報は移行対象外です。
+
+## PC のモデルと応答
+
+接続済みの Android で「設定」→「PC 接続」→「PC のモデルと応答」を開きます。人物を引き継ぐ前から使えます。引き継いだ人物を選択しているときは「設定」→「モデルと応答」からも開けます。
+
+会話用と記憶整理用のモデル・Effort・Fast を個別に選び、「PC に保存」を押します。同じモデルでも別々の Effort と Fast を指定できます。Effort の「既定」はモデルに任せ、Fast は対応モデルで切り替えられます。保存後の設定は、PC の次の会話や記憶整理のリクエストから使われます。
+
+画面を開いていて未保存の編集がない間は、PC の変更を自動で読み込みます。編集中に他の端末や PC が先に保存すると上書きせず、編集内容を表示したままにします。内容を確認してから「変更を取り消して再読み込み」で最新の設定を開けます。PC が ChatGPT のモデル一覧を取得すると、Chrome などのブラウザーで利用状況を開くリンクが表示されます。
 
 引き継ぎ中は元の人物の更新を一時停止します。接続が切れた場合は同じ PC に接続し、「引き継ぎを再開」を選びます。確定前に中止する場合は「保留中の引き継ぎを中止」を選び、PC が未確定のデータを閉じたことを確認します。引き継ぎの元データは Android に保持されます。
 
@@ -13,4 +21,4 @@
 
 ## 合成データでの確認
 
-`scripts/test-compose.ps1 -CompileOnly` で Debug アプリとテスト APK を生成します。専用のエミュレーターとオフライン PC ホストを用意し、`adb reverse` で両端に同じポートを設定します。AndroidJUnitRunner で `jp.tekewo.conversation.PcHandoffDeviceTest` を選び、`pcPort` と `pcToken` を指定します。テストはエミュレーター上に合成データを追加します。
+`scripts/test-compose.ps1 -CompileOnly` で Debug アプリとテスト APK を生成します。テストデータを使えるエミュレーターとオフライン PC ホストを用意し、`adb reverse` で両端に同じポートを設定します。AndroidJUnitRunner に `pcPort` と `pcToken` を指定し、人物の引き継ぎは `jp.tekewo.conversation.PcHandoffDeviceTest`、PC のモデル設定は `jp.tekewo.conversation.PcSettingsDeviceTest` を選びます。テストはエミュレーター上に合成データを追加し、オフライン PC ホストの設定を更新します。
