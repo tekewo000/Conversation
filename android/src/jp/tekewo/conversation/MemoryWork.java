@@ -97,7 +97,7 @@ public final class MemoryWork extends Worker {
             if (!connection.isReady()) return Result.success();
             PersonRegistry.Person person;
             synchronized (MainActivity.storeGate) { person = new PersonRegistry(context.getFilesDir()).active(); }
-            if (person == null) return Result.success();
+            if (person == null || PcHandoff.fenced(context, person.id)) return Result.success();
             statePerson=person.directory;
             MemoryStore store = new MemoryStore(context, person.id);
             rebuild = new MemoryRebuild(person.directory, this::updated);
@@ -168,7 +168,7 @@ public final class MemoryWork extends Worker {
             if (more && !isStopped() && !profileInterrupted) schedule(context, records, ExistingWorkPolicy.APPEND_OR_REPLACE);
             return Result.success();
         } catch (Exception error) {
-            if (profileInterrupted) return Result.success();
+            if (profileInterrupted || (statePerson != null && PcHandoff.fenced(context, statePerson.getName()))) return Result.success();
             if (!records && !rebuilding && rebuild != null && rebuild.isRunnable() && !isStopped()) {
                 rebuild.phase("一括整理を先に進めます");
                 schedule(context, false, ExistingWorkPolicy.APPEND_OR_REPLACE);
@@ -185,10 +185,12 @@ public final class MemoryWork extends Worker {
         setProgressAsync(new Data.Builder().putLong("updated", System.currentTimeMillis()).build());
     }
     private static void writeStatus(Context context,java.io.File person,String key,String value) {
-        try {
-            if(person==null) { PersonRegistry.Person active=new PersonRegistry(context.getFilesDir()).active(); if(active==null) return; person=active.directory; }
-            PersonState.put(person,key,value);
-        } catch(Exception error) { android.util.Log.w("ConversationMemory","Encrypted status could not be saved"); }
+        synchronized (MainActivity.storeGate) {
+            try {
+                if(person==null) { PersonRegistry.Person active=new PersonRegistry(context.getFilesDir()).active(); if(active==null) return; person=active.directory; }
+                if (!PcHandoff.fenced(context, person.getName())) PersonState.put(person,key,value);
+            } catch(Exception error) { android.util.Log.w("ConversationMemory","Encrypted status could not be saved"); }
+        }
     }
     private static void preferencesClear(Context context,boolean records) {
         writeStatus(context,null,records?"memory_status":"persona_status","");

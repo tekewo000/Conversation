@@ -26,7 +26,9 @@ public final class AttachmentProvider extends ContentProvider {
         try { if(!UUID.fromString(id).toString().equals(id)) throw new IOException("Invalid person"); }
         catch(IllegalArgumentException error) { throw new IOException("Invalid person"); }
         File person=new File(getContext().getFilesDir(),"people/"+id);
-        AttachmentFiles.resolve(person,paths.get(1)); return person;
+        if (!paths.get(1).matches("[0-9a-f]{64}\\.(jpg|png|webp|gif|mp4|webm|mov|pdf|txt)")) throw new IOException("Invalid attachment name");
+        if (!PcMedia.remote(person)) AttachmentFiles.resolve(person,paths.get(1));
+        return person;
     }
     @Override public ParcelFileDescriptor openFile(Uri uri,String mode) throws FileNotFoundException {
         if(!"r".equals(mode)) throw new FileNotFoundException("Read only");

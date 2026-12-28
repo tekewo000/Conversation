@@ -24,6 +24,7 @@ final class MemoryStore implements ChatSession.Store {
     private PersonRegistry.Person current() throws Exception {
         PersonRegistry.Person person = new PersonRegistry(context.getFilesDir()).active();
         if (person == null || !person.id.equals(personId)) throw new IOException("人物が変わりました。");
+        if (PcHandoff.fenced(context, personId)) throw new IOException("この人物の記憶は PC が管理しています。");
         return person;
     }
     private static byte[] bytes(String value) { return value.getBytes(StandardCharsets.UTF_8); }

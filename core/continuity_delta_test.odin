@@ -304,3 +304,56 @@ continuity_delta_indexes_trees_and_keeps_parent_and_node_budget_guards :: proc(t
  testing.expect_value(t,scalar("SELECT count(*) FROM continuity_revisions"),1)
  testing.expect_value(t,scalar("SELECT count(*) FROM episode_nodes"),5)
 }
+
+@(test)
+continuity_delta_fits_utf8_window_without_losing_search_or_archive :: proc(t:^testing.T) {
+ dir,e:=os.make_directory_temp("","conversation-delta-bytes-*",context.allocator)
+ assert(e==nil)
+ defer delete(dir)
+ defer os.remove_all(dir)
+ c:=strings.clone_to_cstring(dir)
+ defer delete(c)
+ defer conversation_close()
+ assert(conversation_init(c))
+ assert(conversation_add_message("user","夏の旅行")>0)
+ assert(conversation_add_message("assistant","覚えたよ")>0)
+ assert(conversation_apply_job(1,`{"memories":[],"continuity":{"threads":[{"key":"trip","status":"active","text":"旅行","source_ids":[1]}],"episodes":[],"assistant_state":{"emotion":"嬉しい","reason":"旅行","event":"予定","scope":"shared","source_ids":[2]},"relationship":{"trust":"安心","openness":"素直","basis":"二人で計画","source_ids":[1,2]}}}`))
+ assert(conversation_add_message("user","旅の記録")>0)
+ assert(conversation_add_message("assistant","整理するよ")>0)
+ detail,_:=strings.repeat("あ",500)
+ defer delete(detail)
+ scene,_:=strings.repeat("海",250)
+ defer delete(scene)
+ builder:strings.Builder
+ defer strings.builder_destroy(&builder)
+ strings.write_string(&builder,`{"memories":[],"continuity_delta":{"episodes":[`)
+ for i in 0..<30 {
+  if i>0 do strings.write_string(&builder,",")
+  fmt.sbprintf(&builder,`{{"key":"day-%d","scene":"%s","emotion":"","text":"%s%s","scope":"real","source_ids":[3]}}`,i,scene,"初日の灯台" if i==0 else "",detail)
+ }
+ strings.write_string(&builder,`]}}`)
+ payload:=strings.clone_to_cstring(strings.to_string(builder))
+ defer delete(payload)
+ assert(conversation_apply_job(2,payload),string(conversation_error()))
+ archive:=strings.clone_to_cstring(string(conversation_archive_delta(0)))
+ defer delete(archive)
+ restored:=fmt.caprintf("%s/restored",dir)
+ defer delete(restored)
+ for replay in ([2]bool{false,true}) {
+  if replay {
+   assert(conversation_init(restored))
+   assert(conversation_apply_archive(archive),string(conversation_error()))
+  }
+  testing.expect_value(t,scalar("SELECT count(*) FROM jobs WHERE processed=0"),0)
+  testing.expect_value(t,scalar("SELECT count(*) FROM episode_nodes"),30)
+  testing.expect_value(t,conversation_message_count(),4)
+  testing.expect(t,strings.contains(string(conversation_memories("初日の灯台")),`"key":"episode:day-0"`))
+  testing.expect_value(t,scalar(`SELECT length(CAST(state AS BLOB)) BETWEEN 63200 AND 65536
+   AND json_array_length(state,'$.episodes') BETWEEN 1 AND 29
+   AND json_extract(state,'$.episodes[#-1].key')='day-29'
+   AND json_extract(state,'$.threads[0].key')='trip'
+   AND json_extract(state,'$.assistant_state.emotion')='嬉しい'
+   AND json_extract(state,'$.relationship.trust')='安心'
+   FROM continuity_revisions ORDER BY id DESC LIMIT 1`),1)
+ }
+}

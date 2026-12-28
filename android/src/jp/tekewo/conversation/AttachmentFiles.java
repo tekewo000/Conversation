@@ -11,6 +11,8 @@ import org.json.*;
 final class AttachmentFiles {
     static final int MAX_BYTES = 25 * 1024 * 1024;
     static final Pattern REFERENCES = Pattern.compile("!?\\[([^\\]\\r\\n]{0,160})\\]\\(attachment:([0-9a-f]{64}\\.(?:jpg|png|webp|gif|mp4|webm|mov|pdf|txt))\\)");
+    interface Remote { byte[] read(File person, Ref ref) throws Exception; }
+    static volatile Remote remote = (person, ref) -> null;
     static final class Ref {
         final String name, fileName;
         Ref(String name, String fileName) { this.name = name; this.fileName = fileName; }
@@ -87,6 +89,8 @@ final class AttachmentFiles {
         finally { Arrays.fill(key,(byte)0); }
     }
     static byte[] read(File person, Ref ref) throws Exception {
+        byte[] remoteBytes = remote.read(person, ref);
+        if (remoteBytes != null) return remoteBytes;
         File file = resolve(person, ref.fileName);
         if (!file.isFile() || file.length() == 0 || file.length() > MAX_BYTES + DataVault.OVERHEAD)
             throw new IOException("添付ファイルが見つからないか、大きすぎます。");

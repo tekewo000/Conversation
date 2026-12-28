@@ -41,6 +41,7 @@ final class DataMigration {
             if(!index.exists()) return false;
             JSONObject json=new JSONObject(new String(Files.readAllBytes(index.toPath()),java.nio.charset.StandardCharsets.UTF_8));if(json.getInt("version")!=2) return true;
             for(String id:ids) {
+                if (PcHandoff.fenced(context, id)) continue;
                 File person=new File(root,"people/"+id);
                 if(!new File(person,".data-migrated-v1").isFile()) return true;
                 try(java.util.stream.Stream<Path> paths=Files.walk(person.toPath())) {
@@ -60,7 +61,7 @@ final class DataMigration {
                 Set<String> ids=roster(root);inventory(root,ids);
                 File index=new File(root,"people-registry.json"),temporary=new File(root,"people-registry.json.tmp");
                 if(!index.exists()&&temporary.exists()) throw new IOException("未確定の旧人物一覧があります。原本を保持して停止しました。");
-                for(String id:ids) DataFiles.recoverInterrupted(new File(root,"people/"+id));
+                for(String id:ids) if (!PcHandoff.fenced(context, id)) DataFiles.recoverInterrupted(new File(root,"people/"+id));
                 people=new PersonRegistry(root);
                 if(temporary.exists()) {
                     if(!temporary.isFile()||Files.isSymbolicLink(temporary.toPath())||temporary.length()>1024*1024) throw new IOException("未確定の人物一覧を確認できません。");
@@ -75,6 +76,7 @@ final class DataMigration {
                 if(!preferences.edit().remove("draft").remove("memory_status").remove("memory_phase").remove("persona_status").commit()) throw new IOException("旧設定の移行を確定できません。");
             }
             for(PersonRegistry.Person person:people.list()) {
+                if (PcHandoff.fenced(context, person.id)) continue;
                 File marker=new File(person.directory,".data-migrated-v1");
                 boolean migrated=marker.exists();
                 if(migrated) DataFiles.read(person.directory,marker); else migratePerson(person.directory);

@@ -1,6 +1,13 @@
 package conversation
 
-when ODIN_OS == .Windows {
+when ODIN_OS == .Windows && #config(CONVERSATION_PC_CIPHER, false) {
+ foreign import sqlite "../.tools/daemon/sqlite3mc.lib"
+ foreign sqlite {
+  sqlite3mc_cipher_index :: proc "c" (name:cstring) -> i32 ---
+  sqlite3mc_config :: proc "c" (handle:SQLite, name:cstring, value:i32) -> i32 ---
+  sqlite3_key :: proc "c" (handle:SQLite, key:rawptr, length:i32) -> i32 ---
+ }
+} else when ODIN_OS == .Windows {
  foreign import sqlite "../.tools/sqlite/windows/sqlite3.lib"
 } else {
  foreign import sqlite "system:sqlite3"

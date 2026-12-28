@@ -17,6 +17,10 @@ final class AttachmentMedia {
     private static final Pattern DATA_IMAGE = Pattern.compile("!\\[([^\\]\\r\\n]{0,160})\\]\\(data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)\\)");
     private static final Pattern REMOTE_IMAGE = Pattern.compile("!\\[([^\\]\\r\\n]{0,160})\\]\\((https://[^\\s)]+)\\)");
     static AttachmentFiles.Ref importUri(Context context, File person, Uri uri) throws Exception {
+        return importUri(context, person, uri, null);
+    }
+
+    static AttachmentFiles.Ref importUri(Context context, File person, Uri uri, PcClient pc) throws Exception {
         String name = "添付ファイル", mime = context.getContentResolver().getType(uri);
         try (android.database.Cursor cursor = context.getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
@@ -32,7 +36,7 @@ final class AttachmentMedia {
                     float scale = Math.min(1f, 1600f / Math.max(width, height));
                     decoder.setTargetSize(Math.max(1, (int)(width * scale)), Math.max(1, (int)(height * scale)));
                 });
-                try { return saveBitmap(person, name, bitmap); } finally { bitmap.recycle(); }
+                try { return saveBitmap(person, name, bitmap, pc); } finally { bitmap.recycle(); }
             }
             String ext;
             switch (mime) {
@@ -48,9 +52,9 @@ final class AttachmentMedia {
                 if (ext.equals("pdf") && !new String(data, 0, Math.min(5, data.length), StandardCharsets.US_ASCII).equals("%PDF-"))
                     throw new IOException("PDFの形式を確認できません。");
                 if (ext.equals("txt")) StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data));
-                return AttachmentFiles.save(person, name, ext, new ByteArrayInputStream(data));
+                return save(person, name, ext, new ByteArrayInputStream(data), pc);
             }
-            AttachmentFiles.Ref ref = AttachmentFiles.save(person, name, ext, input);
+            AttachmentFiles.Ref ref = save(person, name, ext, input, pc);
             try (MediaMetadataRetriever video = video(person,ref)) {
                 if (video.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION) == null) throw new IOException("動画を読み込めませんでした。");
             }
@@ -73,10 +77,18 @@ final class AttachmentMedia {
         } catch(Exception error) { video.close(); java.util.Arrays.fill(data,(byte)0); throw error; }
     }
     static AttachmentFiles.Ref saveBitmap(File person, String name, Bitmap bitmap) throws Exception {
+        return saveBitmap(person, name, bitmap, null);
+    }
+
+    private static AttachmentFiles.Ref saveBitmap(File person, String name, Bitmap bitmap, PcClient pc) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         boolean alpha = bitmap.hasAlpha();
         if (!bitmap.compress(alpha ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, 85, output)) throw new IOException("画像を保存できません。");
-        return AttachmentFiles.save(person, name, alpha ? "png" : "jpg", new ByteArrayInputStream(output.toByteArray()));
+        return save(person, name, alpha ? "png" : "jpg", new ByteArrayInputStream(output.toByteArray()), pc);
+    }
+
+    private static AttachmentFiles.Ref save(File person, String name, String extension, InputStream input, PcClient pc) throws Exception {
+        return pc == null ? AttachmentFiles.save(person, name, extension, input) : PcMedia.upload(pc, person, name, extension, input);
     }
     static byte[] bounded(InputStream input, int limit) throws IOException {
         if (input == null) throw new IOException("ファイルを開けません。");

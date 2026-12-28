@@ -8,7 +8,12 @@ import java.util.*;
 import org.json.JSONObject;
 
 public final class ConversationApplication extends Application implements ImageVault.Keys {
-    @Override public void onCreate() { super.onCreate(); ImageVault.keys = this; }
+    @Override public void onCreate() {
+        super.onCreate();
+        ImageVault.keys = this;
+        PcMedia.application = this;
+        AttachmentFiles.remote = (person, ref) -> PcMedia.remote(person) ? PcMedia.read(person, ref) : null;
+    }
 
     private ConnectionStore store(File person) throws IOException {
         if (!person.isDirectory() || Files.isSymbolicLink(person.toPath())) throw new IOException("人物の保存先が見つかりません。");

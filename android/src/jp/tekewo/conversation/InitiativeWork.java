@@ -45,6 +45,8 @@ public final class InitiativeWork extends Worker {
 
     public InitiativeWork(Context context, WorkerParameters parameters) { super(context, parameters); }
 
+    static boolean isRunning() { return running.get(); }
+
     private static SharedPreferences settings(Context context) {
         return context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
     }
@@ -129,7 +131,7 @@ public final class InitiativeWork extends Worker {
             InitiativePolicy history;
             synchronized (MainActivity.storeGate) {
                 person = new PersonRegistry(context.getFilesDir()).active();
-                if (person == null || (personId != null && !personId.equals(person.id))) return false;
+                if (person == null || (personId != null && !personId.equals(person.id)) || PcHandoff.fenced(context, person.id)) return false;
                 store = new MemoryStore(context, person.id);
                 contextData = store.context("");
                 history = new InitiativePolicy(contextData.getJSONArray("messages"));

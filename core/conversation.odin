@@ -603,10 +603,18 @@ search_arguments :: proc(query: cstring) -> (text: string, match: cstring, ok: b
  if count<3 {
   strings.write_string(&expression,`""`)
  } else {
-  for i in 0..<min(count-2,64) {
-   if i>0 do strings.write_string(&expression," OR ")
+  // FTS5 scores and snippets evaluate each OR phrase, even an identical one.
+  // Keep each trigram once so pasted repetition cannot multiply that work.
+  unique:[64][3]rune
+  unique_count:=0
+  grams: for i in 0..<min(count-2,64) {
+   gram:=[3]rune{points[i],points[i+1],points[i+2]}
+   for previous in unique[:unique_count] { if previous==gram do continue grams }
+   if unique_count>0 do strings.write_string(&expression," OR ")
+   unique[unique_count]=gram
+   unique_count+=1
    strings.write_byte(&expression,'"')
-   for point in points[i:i+3] {
+   for point in gram {
     strings.write_rune(&expression,point)
     if point=='"' do strings.write_byte(&expression,'"')
    }

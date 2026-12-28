@@ -53,9 +53,9 @@ public final class MainActivity extends ComponentActivity {
         } catch(Exception error) { return error.getMessage(); }
         finally { if(key!=null) java.util.Arrays.fill(key,(byte)0); }
     }
-    private static native String nativeArchiveDelta(long cursor);
+    static native String nativeArchiveDelta(long cursor);
 
-    private static native String nativeMessages(int first);
+    static native String nativeMessages(int first);
     private static native String nativeEmotion();
     private ComposeUi compose;
     private int pageFirst = -1;
@@ -76,6 +76,18 @@ public final class MainActivity extends ComponentActivity {
     private String pendingRecoveryPersonId = "";
     private String pendingAttachmentPersonId = "";
     private String gitStatus = "";
+    private PcHandoff handoff;
+    private volatile PcClient pc;
+    private volatile boolean pcOwned;
+    private volatile boolean localFrozen;
+    private boolean pcReady, pcDraftLoaded, pcDraftConnected, pcMigrating, pcPendingReply, pcReplying;
+    private int pcTotal;
+    private String pcStatus = "";
+    private String pcConnectionHost = "";
+    private String pcDraftSyncStatus = "";
+    private PcDraft pcDraft;
+    private PcDraft.Value pcLastDraft;
+    private final Runnable pcPoll = this::pollPc;
     private final android.os.Handler syncTimer = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable autoSync = () -> queueGitSync(false);
     private final Runnable initiativeOnOpen = () -> tryInitiative(Trigger.OPEN);
@@ -105,6 +117,9 @@ public final class MainActivity extends ComponentActivity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        handoff = new PcHandoff(this);
+        try { setPcEndpoint(PcEndpoint.load(this)); }
+        catch (Exception error) { pcStatus = safeError(error); }
         if (state != null) pendingIconPersonId = state.getString("icon_person", "");
         if (state != null) pendingRecoveryPersonId = state.getString("recovery_person", "");
         if (state != null) pendingAttachmentPersonId = state.getString("attachment_person", "");
@@ -150,26 +165,35 @@ public final class MainActivity extends ComponentActivity {
                 requireSuccess(nativeSwitchPerson(bytes(""), bytes("")));
                 people = new PersonRegistry(getFilesDir());
                 activePerson = people.active();
-                requireSuccess(nativeSwitchPerson(bytes(activePerson == null ? "" : activePerson.directory.getAbsolutePath()),new byte[0]));
+                if (activePerson != null) {
+                    localFrozen = PcHandoff.fenced(this, activePerson.id);
+                    PcHandoff.Ownership ownership = handoff.get(activePerson.id);
+                    pcOwned = ownership != null && ownership.active();
+                    if (pcOwned) pcDraft = new PcDraft(this, activePerson.id);
+                }
+                if (activePerson != null && !pcOwned)
+                    requireSuccess(nativeSwitchPerson(bytes(activePerson.directory.getAbsolutePath()), new byte[0]));
                 ready = true;
             }
         } catch (Exception | UnsatisfiedLinkError error) {
             showRecovery(error.getMessage());
             return;
         }
-        if (activePerson != null) compose.setDraft(readPersonState().optString("draft"));
+        if (activePerson != null && !pcOwned) compose.setDraft(readPersonState().optString("draft"));
         worker.execute(() -> {
             List<Exception> failures = new ArrayList<>();
             for (PersonRegistry.Person person : people.list()) {
+                if (PcHandoff.fenced(this, person.id)) continue;
                 try { AttachmentFiles.migrateImages(person.directory); } catch (Exception error) { failures.add(error); }
                 try { people.icon(person.id); } catch (Exception error) { failures.add(error); }
                 try { ImageVault.migrateExports(person.directory); } catch (Exception error) { failures.add(error); }
             }
             if (!failures.isEmpty()) ui(() -> showError("一部の既存画像を暗号化できませんでした。対象のデータは保持し、ほかの画像の移行は続けました。データを消さずに再試行してください。\n" + safeError(failures.get(0))));
         });
-        if (activePerson != null) compose.setAttachments(readPersonState().optString("attachments"));
-        if (activePerson != null) compose.setGenerateImages(getPreferences(MODE_PRIVATE).getBoolean("image_mode_" + activePerson.id, false));
+        if (activePerson != null && !pcOwned) compose.setAttachments(readPersonState().optString("attachments"));
+        if (activePerson != null && !pcOwned) compose.setGenerateImages(getPreferences(MODE_PRIVATE).getBoolean("image_mode_" + activePerson.id, false));
         compose.setPersonName(activePerson == null ? "" : activePerson.displayName);
+        compose.setMaterializeAssistantMedia(!localFrozen);
         compose.setOnIcon(this::showProfile);
         compose.setOnChoosePerson(this::showPeople);
         refreshPersonIcon();
@@ -178,7 +202,7 @@ public final class MainActivity extends ComponentActivity {
         ChatSession.Store store = new ChatSession.Store() {
             public long add(String role, String text) throws Exception {
                 synchronized (storeGate) {
-                    requireCurrentPerson();
+                    requireLocalWrites();
                     long id = nativeAddMessage(bytes(role), bytes(text));
                     if (id <= 0) throw new java.io.IOException(nativeLastError());
                     return id;
@@ -186,7 +210,7 @@ public final class MainActivity extends ComponentActivity {
             }
             public long addReply(String text, String state) throws Exception {
                 synchronized (storeGate) {
-                    requireCurrentPerson();
+                    requireLocalWrites();
                     long id = nativeAddReply(bytes(text), bytes(state));
                     if (id <= 0) throw new java.io.IOException(nativeLastError());
                     return id;
@@ -210,7 +234,7 @@ public final class MainActivity extends ComponentActivity {
             }
             public void apply(long id, String payload) throws Exception {
                 synchronized (storeGate) {
-                    requireCurrentPerson();
+                    requireLocalWrites();
                     String error = nativeApplyJob(id, bytes(payload));
                     if (!error.isEmpty()) throw new java.io.IOException(error);
                 }
@@ -220,7 +244,7 @@ public final class MainActivity extends ComponentActivity {
             }
             public void applyPersona(long throughId, String payload) throws Exception {
                 synchronized (storeGate) {
-                    requireCurrentPerson();
+                    requireLocalWrites();
                     String error = nativeApplyPersona(throughId, bytes(payload));
                     if (!error.isEmpty()) throw new java.io.IOException(error);
                 }
@@ -232,6 +256,7 @@ public final class MainActivity extends ComponentActivity {
         startSemanticMemory();
         for (String name : new String[]{MemoryWork.NAME, MemoryWork.RECORD_NAME})
         androidx.work.WorkManager.getInstance(this).getWorkInfosForUniqueWorkLiveData(name).observe(this, work -> {
+            if (localFrozen) return;
             memoryStatus = MemoryWork.status(this);
             refreshMessages();
             if (semanticMemory != null) semanticMemory.refresh();
@@ -242,11 +267,12 @@ public final class MainActivity extends ComponentActivity {
         queueMemories(true);
         scheduleGitSync();
         armInitiative(true);
+        armPcPoll();
     }
 
     private void startSemanticMemory() {
         if (semanticMemory != null) semanticMemory.close();
-        if (activePerson == null || changingPerson || closed) { semanticMemory = null; return; }
+        if (activePerson == null || localFrozen || changingPerson || closed) { semanticMemory = null; return; }
         final String personId = activePerson.id;
         semanticMemory = new SemanticMemory(this, activePerson.directory, afterId -> {
             synchronized (storeGate) {
@@ -264,8 +290,243 @@ public final class MainActivity extends ComponentActivity {
         refreshMessages(false);
     }
 
+    private void setPcEndpoint(PcEndpoint endpoint) {
+        PcClient previous = pc;
+        pc = endpoint == null ? null : new PcClient(endpoint);
+        pcConnectionHost = endpoint == null ? "" : endpoint.host();
+        pcReady = false;
+        pcDraftConnected = false;
+        if (previous != null) previous.close();
+    }
+
+    private PcClient requirePc() throws java.io.IOException {
+        PcClient client = pc;
+        if (client == null) throw new java.io.IOException("PC 接続を設定してください。");
+        return client;
+    }
+
+    private void armPcPoll() {
+        syncTimer.removeCallbacks(pcPoll);
+        if (resumed && pcOwned && !closed && !changingPerson) syncTimer.postDelayed(pcPoll, 4500);
+    }
+
+    private void pollPc() {
+        if (!resumed || closed || changingPerson || !pcOwned) return;
+        refreshPc(false, true);
+    }
+
+    private PcDraft.Value pcDraftValue() { return new PcDraft.Value(compose.getDraft(), compose.getAttachments(), compose.getGenerateImages()); }
+
+    private void setPcDraft(PcDraft.Value value) {
+        compose.setDraft(value.draft());
+        compose.setAttachments(value.attachments());
+        compose.setGenerateImages(value.imageMode());
+        pcLastDraft = value;
+        pcDraftLoaded = true;
+    }
+
+    private boolean savePcDraft() {
+        if (!pcDraftLoaded || pcDraft == null) return true;
+        PcDraft.Value value = pcDraftValue();
+        if (value.equals(pcLastDraft)) return true;
+        try { pcDraft.save(value); pcLastDraft = value; }
+        catch (Exception error) {
+            showError("下書きを保存できません。画面に入力を保持しています。");
+            return false;
+        }
+        PcClient client = pc;
+        PcDraft storage = pcDraft;
+        if (client != null) worker.execute(() -> {
+            try { storage.sync(client); }
+            catch (Exception error) { ui(() -> pcStatus = "下書きは端末に保持しています。PC に再接続したときに同期します。"); }
+        });
+        return true;
+    }
+
+    private void refreshPc(boolean replySaved, boolean poll) {
+        PersonRegistry.Person person = activePerson;
+        if (person == null || changingPerson || closed) return;
+        final int requested = pageFirst;
+        final boolean loadDraft = !pcDraftConnected;
+        final boolean idle = !busy;
+        final boolean verifyOwner = !pcReady;
+        final int seenTotal = pcTotal;
+        final PcDraft storage = pcDraft;
+        final PcClient client = pc;
+        reader.execute(() -> {
+            try (PcClient.Connection channel = (client == null ? requirePc() : client).new Connection()) {
+                String displayName = "";
+                if (verifyOwner) {
+                    JSONObject profile = channel.call(person.id, "profile_status");
+                    requirePcOwner(person.id, profile);
+                    if (!profile.optBoolean("selected")) throw new java.io.IOException("PC で別の人物が選択されています。PC 接続からこの人物を選んでください。");
+                    displayName = profile.optString("display_name", person.displayName);
+                }
+                JSONObject status = channel.call(person.id, "status");
+                int total = status.getInt("total");
+                JSONObject visible = (!poll || verifyOwner || seenTotal != total)
+                        ? channel.history(person.id, requested >= 0 && requested < total ? requested : -1) : null;
+                boolean replying = status.optBoolean("replying");
+                boolean pending = status.optBoolean("pending_reply");
+                PcDraft.Value draft = null;
+                String syncStatus = "";
+                if (storage != null && (loadDraft || idle)) {
+                    try {
+                        boolean reconciled = storage.reconcile(channel, status);
+                        if (loadDraft || reconciled) {
+                            JSONObject edit = storage.read();
+                            if (edit.optBoolean("dirty")) draft = PcDraft.Value.read(edit);
+                            else {
+                                draft = PcDraft.Value.read(channel.call(person.id, "draft_get"));
+                                storage.rememberBase(draft);
+                            }
+                        }
+                        storage.sync(channel);
+                    } catch (Exception error) {
+                        syncStatus = "端末に下書きを保持しています。PC の下書きを確認でき次第、同期します。";
+                    }
+                }
+                if (visible != null) {
+                    var rows = visible.getJSONArray("messages");
+                    for (int i = 0; i < rows.length(); i++) {
+                        JSONObject row = rows.getJSONObject(i);
+                        if (row.getString("role").equals("assistant")) row.put("text", ReplyText.visible(row.getString("text"), true));
+                    }
+                }
+                PcDraft.Value loaded = draft;
+                String name = displayName, draftStatus = syncStatus;
+                ui(() -> {
+                    if (!isPcPerson(person) || pc != client) return;
+                    pcReady = true;
+                    pcStatus = replying ? "PC で応答を生成しています" : "PC に接続しています";
+                    pcReplying = replying;
+                    pcPendingReply = pending;
+                    pcTotal = total;
+                    memoryStatus = status.optString("memory_error");
+                    semanticStatus = status.optBoolean("semantic") ? "PC で意味検索を使用中" : "PC で全文検索を使用中";
+                    if (loaded != null) {
+                        if (!pcDraftLoaded || pcDraftValue().equals(pcLastDraft)) setPcDraft(loaded);
+                        pcDraftConnected = true;
+                    }
+                    if (loadDraft || idle) pcDraftSyncStatus = draftStatus;
+                    if (!name.isEmpty()) compose.setPersonName(name);
+                    if (visible != null && pageFirst == requested) {
+                        if (visible.optInt("through") >= visible.optInt("total")) pageFirst = -1;
+                        compose.setMessages(visible.toString(), replySaved);
+                        if (scrollOnRefresh) { compose.scrollToLatest(); scrollOnRefresh = false; }
+                    } else if (replySaved) refreshMessages(true);
+                    if (replySaved) setBusy(false);
+                    else compose.setEnabled(pcDraftLoaded && !changingPerson);
+                    armPcPoll();
+                });
+            } catch (Exception error) {
+                PcDraft.Value cached = null;
+                if (loadDraft && storage != null) try { cached = storage.offline(); } catch (Exception ignored) {}
+                PcDraft.Value offline = cached;
+                ui(() -> {
+                    if (!isPcPerson(person) || pc != client) return;
+                    pcReady = false;
+                    pcDraftConnected = false;
+                    pcStatus = error instanceof java.io.IOException ? safeError(error) : "PC から会話を読み込めませんでした。";
+                    if (offline != null && !pcDraftLoaded) setPcDraft(offline);
+                    compose.setEnabled(pcDraftLoaded);
+                    if (replySaved) { compose.cancelReply(); setBusy(false); }
+                    armPcPoll();
+                });
+            }
+        });
+    }
+
+    private boolean isPcPerson(PersonRegistry.Person person) {
+        return pcOwned && !changingPerson && activePerson != null && activePerson.id.equals(person.id);
+    }
+
+    private void requirePcOwner(String id, JSONObject result) throws Exception {
+        PcHandoff.Ownership ownership = handoff.get(id);
+        if (ownership == null || !ownership.active() || !"active".equals(result.optString("state"))
+                || !id.equals(result.optString("person_id")) || !ownership.migrationId().equals(result.optString("migration_id")))
+            throw new java.io.IOException("引き継いだ人物を PC で確認できませんでした。");
+    }
+
+    private void runPcReply(boolean retry) {
+        PersonRegistry.Person person = activePerson;
+        if (person == null || busy || !pcOwned) return;
+        if (!pcReady) { showPcConnection(); return; }
+        if (pcReplying) { showError("PC で応答を生成しています。履歴は自動で更新されます。"); return; }
+        if (pcPendingReply && !retry) { showPcRetry(); return; }
+        PcDraft.Value draft = pcDraftValue();
+        if (!retry && draft.message().trim().isEmpty()) return;
+        if (!retry && draft.imageMode()) {
+            showError("PC 接続では画像生成を解除して送信してください。");
+            return;
+        }
+        final int after = pcTotal;
+        PcDraft storage = pcDraft;
+        try { if (!retry) storage.beginSend(draft, after); }
+        catch (Exception error) { showError("送信前に下書きを保存できませんでした。"); return; }
+        pageFirst = -1; scrollOnRefresh = true;
+        setBusy(true);
+        compose.beginReply();
+        worker.execute(() -> {
+            boolean saved = false;
+            AtomicBoolean receipt = new AtomicBoolean();
+            try {
+                PcClient client = requirePc();
+                StringBuilder current = new StringBuilder();
+                long[] lastRender = {0};
+                JSONObject result = client.turn(person.id, retry ? "retry" : "send", after, retry ? "" : draft.message(), frame -> {
+                    if (frame.optString("event").equals("saved")) {
+                        receipt.set(true);
+                        if (!retry) {
+                            try { storage.resolve(true); } catch (Exception ignored) {}
+                            ui(() -> clearSentPcDraft(person, draft));
+                        }
+                        ui(this::refreshMessages);
+                    } else {
+                        current.append(frame.optString("text"));
+                        long now = android.os.SystemClock.uptimeMillis();
+                        if (now - lastRender[0] > 45) { lastRender[0] = now; setStreaming(current.toString()); }
+                    }
+                });
+                String event = result.optString("event");
+                if (event.equals("done")) {
+                    saved = true;
+                    ui(() -> refreshMessages(true));
+                } else if (event.equals("resync") || event.equals("retry_required")) {
+                    if (!retry) storage.resolve(false);
+                    ui(() -> showError("PC の会話が更新されました。履歴を確認してから送信してください。"));
+                } else {
+                    String detail = result.optString("text", "PC で応答できませんでした。");
+                    if (!retry && !receipt.get()) storage.resolve(false);
+                    ui(() -> showError(detail));
+                }
+                if (!retry && receipt.get()) storage.sync(client);
+            } catch (Exception error) {
+                if (!retry && !receipt.get()) try {
+                    if (storage.reconcile(requirePc())) ui(() -> clearSentPcDraft(person, draft));
+                } catch (Exception ignored) {}
+                ui(() -> showError("PC との通信が途切れました。再送の前に履歴を確認してください。"));
+            } finally {
+                if (!saved) ui(() -> { compose.cancelReply(); setBusy(false); refreshMessages(); });
+            }
+        });
+    }
+
+    private void clearSentPcDraft(PersonRegistry.Person person, PcDraft.Value sent) {
+        if (!isPcPerson(person) || !pcDraftValue().equals(sent)) return;
+        setPcDraft(new PcDraft.Value("", "", false));
+    }
+
+    private void showPcRetry() {
+        ComposeUi.Panel panel = new ComposeUi.Panel("未完了の返信");
+        panel.message = "直前の発言は PC に保存されています。返信の生成から再開できます。";
+        panel.rows.add(new ComposeUi.Row("返信を再試行", () -> runPcReply(true)));
+        compose.show(panel);
+    }
+
     private void refreshMessages(boolean replySaved) {
         if (!ready || closed || changingPerson) return;
+        if (pcOwned) { refreshPc(replySaved, false); return; }
         final int requested = pageFirst;
         reader.execute(() -> {
             try {
@@ -313,6 +574,11 @@ public final class MainActivity extends ComponentActivity {
         if (changingPerson) throw new java.io.IOException("人物を切り替えています。");
         if (activePerson == null) throw new java.io.IOException("人物を選んでください。");
     }
+
+    private void requireLocalWrites() throws java.io.IOException {
+        requireCurrentPerson();
+        if (localFrozen) throw new java.io.IOException("この人物の保存先は PC 接続で管理されています。");
+    }
     private void setStreaming(String text) {
         ui(() -> { if (!changingPerson) compose.setStreaming(text); });
     }
@@ -328,10 +594,13 @@ public final class MainActivity extends ComponentActivity {
     }
     private boolean saveDraft() {
         if(changingPerson||compose==null||activePerson==null) return true;
+        if (pcOwned) return savePcDraft();
+        if (localFrozen) return true;
         try {
             synchronized (PersonState.class) {
                 JSONObject state=PersonState.load(activePerson.directory);
                 state.put("draft",compose.getDraft()).put("attachments",compose.getAttachments());
+                state.put("image_mode", compose.getGenerateImages());
                 PersonState.save(activePerson.directory,state);
             }
             getPreferences(MODE_PRIVATE).edit().putBoolean("image_mode_"+activePerson.id,compose.getGenerateImages()).apply();
@@ -341,14 +610,14 @@ public final class MainActivity extends ComponentActivity {
 
     private void setBusy(boolean value) {
         busy = value;
-        compose.setEnabled(ready && activePerson != null && !changingPerson);
+        compose.setEnabled(ready && activePerson != null && !changingPerson && !pcMigrating && (!localFrozen || (pcOwned && pcDraftLoaded)));
         compose.setSending(value);
         armInitiative(false);
         if (compose.isPageVisible("management", compose.getPageVersion())) showHistoryMenu();
     }
 
     private boolean canTryInitiative() {
-        return resumed && hasWindowFocus() && ready && !busy && !closed && !changingPerson && activePerson != null
+        return resumed && hasWindowFocus() && ready && !busy && !closed && !changingPerson && !localFrozen && activePerson != null
                 && pageFirst == -1 && compose.getInitiativeAvailable()
                 && connection != null && connection.isReady();
     }
@@ -392,22 +661,54 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void showAttachments() {
-        if (busy || activePerson == null) return;
+        if (busy || activePerson == null || (localFrozen && !pcOwned)) return;
         ComposeUi.Panel panel = new ComposeUi.Panel("追加"); panel.sheet = true;
         if (!compose.getGenerateImages()) {
             panel.rows.add(new ComposeUi.Row("括弧を挿入", () -> compose.insertNotation("")));
             panel.rows.add(new ComposeUi.Row("指示を挿入", () -> compose.insertNotation("指示")));
             panel.rows.add(new ComposeUi.Row("心情を挿入", () -> compose.insertNotation("心情")));
         }
-        panel.rows.add(new ComposeUi.Row("画像・動画を選ぶ", () -> chooseAttachments(true)));
-        panel.rows.add(new ComposeUi.Row("PDF・テキストを選ぶ", () -> chooseAttachments(false)));
-        panel.rows.add(new ComposeUi.Row("画像を生成（有料API）", () -> compose.setGenerateImages(true)));
-        panel.message = "動画は4枚の代表フレームをAIに送ります。音声は含みません。";
+        if (!pcOwned || pcReady) {
+            panel.rows.add(new ComposeUi.Row("画像・動画を選ぶ", () -> chooseAttachments(true)));
+            panel.rows.add(new ComposeUi.Row("PDF・テキストを選ぶ", () -> chooseAttachments(false)));
+        }
+        if (!pcOwned) panel.rows.add(new ComposeUi.Row("画像を生成（有料API）", () -> compose.setGenerateImages(true)));
+        if (pcOwned && pcReady && !pcReplying && !pcPendingReply && !draftMessage().isBlank() && !compose.getGenerateImages()) {
+            panel.rows.add(new ComposeUi.Row("情景として記録（返信なし）", () -> savePcNote("scene")));
+            panel.rows.add(new ComposeUi.Row("メタとして記録（返信なし）", () -> savePcNote("meta")));
+        }
+        panel.message = pcOwned ? "添付は PC に暗号化して保存されます。"
+                : "動画は4枚の代表フレームをAIに送ります。音声は含みません。";
         compose.show(panel);
     }
 
+    private void savePcNote(String kind) {
+        PersonRegistry.Person person = activePerson;
+        if (person == null || !pcOwned || !pcReady || busy || pcReplying || pcPendingReply) return;
+        PcDraft.Value draft = pcDraftValue();
+        if (draft.message().isBlank() || draft.imageMode()) return;
+        int after = pcTotal;
+        PcDraft storage = pcDraft;
+        try { storage.beginSend(draft, after, kind); }
+        catch (Exception error) { showError("送信前に下書きを保存できませんでした。"); return; }
+        setBusy(true);
+        worker.execute(() -> {
+            try {
+                PcClient client = requirePc();
+                client.call(PcClient.command(person.id, "note").put("after", after).put("kind", kind).put("text", draft.message()));
+                storage.resolve(true);
+                ui(() -> clearSentPcDraft(person, draft));
+                storage.sync(client);
+            } catch (Exception error) {
+                try { if (storage.reconcile(requirePc())) ui(() -> clearSentPcDraft(person, draft)); }
+                catch (Exception ignored) {}
+                ui(() -> showError(safeError(error)));
+            } finally { ui(() -> { setBusy(false); pageFirst = -1; scrollOnRefresh = true; refreshMessages(); }); }
+        });
+    }
+
     private void chooseAttachments(boolean images) {
-        if (activePerson == null || busy) return;
+        if (activePerson == null || busy || (localFrozen && !pcReady)) return;
         pendingAttachmentPersonId = activePerson.id;
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                 .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
@@ -422,6 +723,8 @@ public final class MainActivity extends ComponentActivity {
 
     private void sendMessage() {
         if (busy || activePerson == null) return;
+        if (pcOwned) { runPcReply(false); return; }
+        if (localFrozen) return;
         if (compose.getGenerateImages()) {
             if (!compose.getAttachments().isEmpty()) { showError("画像生成は入力した説明文から行います。添付を取り外すか、画像生成を解除して通常送信してください。"); return; }
             try {
@@ -535,20 +838,23 @@ public final class MainActivity extends ComponentActivity {
         menu.onResume = this::showHistoryMenu;
         menu.rows.add(entry("記憶", MemoryWork.isRunning() ? "会話を整理しています" : "最近の会話と、体験の記録", 3, this::showMemory));
         menu.rows.add(entry("人物", activePerson == null ? "名前だけでも始められます" : "会話相手の切り替え・管理", 2, this::showPeople));
-        menu.rows.add(entry("設定", connection.isReady() ? connection.providerLabel() + "を使用中" : "接続・応答・表示・画像生成", 4, this::showSettings));
-        menu.rows.add(entry("バックアップ", activePerson == null || activePerson.repository == null ? "端末の保存データ・ZIP書き出し" : "GitHubへの保存・ZIP書き出し", 1, this::showGitBackup));
+        menu.rows.add(entry("設定", pcOwned ? "PC 接続・表示" : connection.isReady() ? connection.providerLabel() + "を使用中" : "接続・応答・表示・画像生成", 4, this::showSettings));
+        menu.rows.add(entry("バックアップ", pcOwned ? "PC での GitHub 保存" : activePerson == null || activePerson.repository == null ? "端末の保存データ・ZIP書き出し" : "GitHubへの保存・ZIP書き出し", 1, this::showGitBackup));
+        if (localFrozen) menu.rows.add(entry("PC 接続", pcMigrating ? "引き継ぎ中" : pcOwned ? pcStatus : "引き継ぎを再開・中止", 5, this::showPcConnection));
         ComposeUi.Row latest = entry("最新の会話へ", "チャットの最新の発言を表示", 0, () -> {
             compose.closePages(); pageFirst = -1; scrollOnRefresh = true; refreshMessages();
         });
         latest.section = "会話";
         menu.rows.add(latest);
-        if (busy) {
+        if (busy && !localFrozen) {
             ComposeUi.Row stop = new ComposeUi.Row("応答を停止", () -> {
                 session.cancel(); connection.cancelReply(); imageApi.cancel(); compose.cancelReply(); refreshMessages();
             }, 6);
             stop.section = latest.section;
             menu.rows.add(stop);
         }
+        if (pcOwned && pcPendingReply && !pcReplying && !busy)
+            menu.rows.add(section("会話", entry("返信を再試行", "PC に保存された直前の発言", 0, () -> runPcReply(true))));
         compose.showRoot(menu);
     }
 
@@ -580,6 +886,8 @@ public final class MainActivity extends ComponentActivity {
     private void showSettings() {
         ComposeUi.Panel panel = page("設定", "settings", false);
         panel.onResume = this::showSettings;
+        panel.featuredRows.add(entry("PC 接続", pcConnectionHost.isEmpty() ? "Tailscale で会話とデータを PC に引き継ぐ" : pcConnectionHost, 5, this::showPcConnection));
+        if (!localFrozen) {
         panel.featuredRows.add(entry("ChatGPT", connection.hasSession() ? "接続済み · アカウントと利用状況" : "未接続 · サブスクで利用", 5, this::showConnection));
         panel.rows.add(entry("OpenAI API", connection.usesOpenAi() ? "使用中 · APIクレジット・従量課金"
                 : "ProなどのAPI特典を使う", 5, this::showOpenAiSettings));
@@ -588,6 +896,7 @@ public final class MainActivity extends ComponentActivity {
         panel.rows.add(section("会話と画像", entry("モデルと応答", "会話と記憶整理のモデル", 0, this::showResponseSettings)));
         panel.rows.add(section("会話と画像", entry("画像生成API", "画像生成だけに使う有料API", 3, this::showImageApiSettings)));
         panel.rows.add(section("会話と画像", entry("人物から話しかける", "自発メッセージ・通知", -1, this::showInitiativeSettings)));
+        }
         panel.rows.add(section("読みやすさ", entry("表示設定", "文字サイズ・メッセージの間隔", 4, this::showDisplaySettings)));
         panel.rows.add(section("アプリ情報", new ComposeUi.Row("ライセンス",()->{
             ComposeUi.Panel licenses=page("ライセンス","licenses",false);
@@ -596,6 +905,163 @@ public final class MainActivity extends ComponentActivity {
             compose.showPage(licenses);
         })));
         compose.showPage(panel);
+    }
+
+    private void showPcConnection() {
+        ComposeUi.Panel panel = page("PC 接続", "pc-connection", true);
+        panel.onResume = this::showPcConnection;
+        if (!pcStatus.isEmpty()) panel.blocks.add(new ComposeUi.Block("接続状況", pcStatus));
+        if (!pcDraftSyncStatus.isEmpty()) panel.blocks.add(new ComposeUi.Block("下書き", pcDraftSyncStatus));
+        if (!pcConnectionHost.isEmpty()) panel.blocks.add(new ComposeUi.Block("接続先", pcConnectionHost));
+        panel.rows.add(entry(pc == null ? "接続先を設定" : "接続情報を設定", "PC の Tailscale IPv4 と端末接続用トークン", 5, this::editPcConnection));
+        PersonRegistry.Person person = activePerson;
+        if (pcMigrating) panel.loading = true;
+        else if (person != null && pcOwned) {
+            panel.featuredRows.add(entry("PC でこの人物を開く", "接続先の人物を選択して会話を読み込む", 0, this::activatePcPerson));
+            panel.rows.add(entry("人物 ID をコピー", person.id, 4, () -> copyPcPersonId(person)));
+        } else if (person != null && pc != null) {
+            String label = localFrozen ? "引き継ぎを再開" : "この人物を PC に引き継ぐ";
+            panel.featuredRows.add(entry(label, "会話・記憶・人物情報・添付・Git 保存先", 1, this::confirmPcHandoff));
+            if (localFrozen) panel.rows.add(entry("保留中の引き継ぎを中止", "PC の未確定データを確認して端末で再開", 6, this::abortPcHandoff));
+        }
+        compose.showPage(panel);
+    }
+
+    private void editPcConnection() {
+        if (pcMigrating || busy) return;
+        ComposeUi.Panel dialog = new ComposeUi.Panel("PC の接続先");
+        dialog.secure = true;
+        dialog.message = "PC とこの端末で Tailscale に接続してください。PC で --pair を実行すると端末接続用トークンが表示されます。";
+        ComposeUi.Field host = new ComposeUi.Field("Tailscale IPv4:ポート", false);
+        ComposeUi.Field token = new ComposeUi.Field("端末接続用トークン", true);
+        host.setValue(pcConnectionHost);
+        dialog.fields.add(host); dialog.fields.add(token);
+        dialog.confirmLabel = "接続を確認して保存";
+        dialog.confirm = () -> {
+            final PcEndpoint endpoint;
+            try {
+                endpoint = PcEndpoint.parse(host.getValue(), token.getValue());
+                if (handoff.hasOwnerOnAnotherHost(endpoint.host()))
+                    throw new java.io.IOException("引き継ぎ済みまたは保留中の人物がいます。元の PC を指定してください。");
+            } catch (Exception error) { host.setError(safeError(error)); return; }
+            compose.hide();
+            pcStatus = "PC への接続を確認しています";
+            showPcConnection();
+            String personId = activePerson == null ? "" : activePerson.id;
+            worker.execute(() -> {
+                try (PcClient test = new PcClient(endpoint)) {
+                    String probeId = personId.isEmpty() ? java.util.UUID.randomUUID().toString() : personId;
+                    JSONObject result = test.call(probeId, "profile_status");
+                    var capabilities = result.getJSONArray("capabilities");
+                    if (!capabilities.toString().contains("\"migration_v1\"")) throw new java.io.IOException("PC ホストを引き継ぎ対応版に更新してください。");
+                    endpoint.save(this);
+                    ui(() -> {
+                        setPcEndpoint(endpoint);
+                        pcStatus = "PC に接続しました";
+                        showPcConnection();
+                        if (pcOwned) refreshMessages();
+                    });
+                } catch (Exception error) { ui(() -> { pcStatus = safeError(error); showPcConnection(); }); }
+            });
+        };
+        compose.show(dialog);
+    }
+
+    private void confirmPcHandoff() {
+        if (pcMigrating || busy || activePerson == null) return;
+        if (localFrozen) { startPcHandoff(); return; }
+        ComposeUi.Panel dialog = new ComposeUi.Panel("この人物を PC に引き継ぐ");
+        dialog.message = "PC に保存内容を照合してから、PC を会話と記憶の保存先にします。以後の GitHub 保存には、この人物用の GitHub トークンを PC で設定してください。";
+        dialog.confirmLabel = "引き継ぎを開始";
+        dialog.confirm = () -> { compose.hide(); startPcHandoff(); };
+        compose.show(dialog);
+    }
+
+    private void startPcHandoff() {
+        PersonRegistry.Person person = activePerson;
+        PcClient client = pc;
+        if (person == null || client == null || busy || pcMigrating || pcOwned || !saveDraft()) return;
+        pcMigrating = true;
+        setBusy(true);
+        pcStatus = "保存状態を確認しています";
+        showPcConnection();
+        worker.execute(() -> {
+            try {
+                JSONObject status = client.call(person.id, "profile_status");
+                PcHandoff.Ownership existing = handoff.get(person.id);
+                if (existing == null && !"missing".equals(status.optString("state")))
+                    throw new java.io.IOException("PC にこの人物の保存先が存在します。引き継ぎを開始できませんでした。");
+                PcHandoff.Ownership fence;
+                synchronized (storeGate) {
+                    requireCurrentPerson();
+                    if (!person.id.equals(activePerson.id)) throw new java.io.IOException("人物が変わりました。");
+                    synchronized (syncingPeople) {
+                        if (syncingPeople.contains(person.id)) throw new java.io.IOException("GitHub への保存が終わってから引き継いでください。");
+                        if (MemoryWork.isRunning() || MemoryRebuild.pending(person.directory) || InitiativeWork.isRunning())
+                            throw new java.io.IOException("記憶の整理や自発メッセージの処理が終わってから引き継いでください。");
+                        if (new File(person.directory, ".git-rebind.json").exists())
+                            throw new java.io.IOException("Git 保存先の移行を完了してから引き継いでください。");
+                        fence = handoff.freeze(person.id, client.endpoint);
+                        localFrozen = true;
+                    }
+                }
+                ui(() -> { setBusy(true); startSemanticMemory(); syncTimer.removeCallbacks(autoSync); });
+                clientHandoff(person, client, fence);
+                ui(this::recreate);
+            } catch (Exception error) { ui(() -> {
+                localFrozen = PcHandoff.fenced(this, person.id);
+                PcHandoff.Ownership ownership = handoff.get(person.id);
+                if (ownership != null && ownership.active()) { recreate(); return; }
+                pcMigrating = false; setBusy(false);
+                pcStatus = safeError(error);
+                showPcConnection();
+            }); }
+        });
+    }
+
+    private void clientHandoff(PersonRegistry.Person person, PcClient client, PcHandoff.Ownership fence) throws Exception {
+        handoff.transfer(client, person, fence, new PcHandoff.Archive() {
+            public String delta(long cursor) throws Exception {
+                synchronized (storeGate) { requireOpen(); return nativeArchiveDelta(cursor); }
+            }
+            public int messageCount() throws Exception {
+                synchronized (storeGate) { requireOpen(); return new JSONObject(nativeMessages(-1)).getInt("total"); }
+            }
+        }, value -> ui(() -> { pcStatus = value; if (compose.getPageKey().equals("pc-connection")) showPcConnection(); }));
+        try { new PcDraft(this, person.id).rememberBase(PcDraft.Value.read(PersonState.load(person.directory))); }
+        catch (Exception ignored) { /* The authoritative copy is already verified on the PC. */ }
+        requirePcOwner(person.id, client.call(person.id, "person_activate"));
+    }
+
+    private void abortPcHandoff() {
+        PersonRegistry.Person person = activePerson;
+        if (person == null || pcMigrating || pcOwned || !localFrozen) return;
+        pcMigrating = true;
+        setBusy(true);
+        worker.execute(() -> {
+            try {
+                handoff.cancel(requirePc(), person.id);
+                ui(this::recreate);
+            } catch (Exception error) { ui(() -> {
+                pcMigrating = false; setBusy(false); pcStatus = safeError(error); showPcConnection();
+            }); }
+        });
+    }
+
+    private void activatePcPerson() {
+        PersonRegistry.Person person = activePerson;
+        if (person == null || busy || !pcOwned) return;
+        worker.execute(() -> {
+            try {
+                requirePcOwner(person.id, requirePc().call(person.id, "person_activate"));
+                ui(() -> { pcStatus = "PC で人物を開きました"; showPcConnection(); refreshMessages(); });
+            } catch (Exception error) { ui(() -> { pcStatus = safeError(error); showPcConnection(); }); }
+        });
+    }
+
+    private void copyPcPersonId(PersonRegistry.Person person) {
+        getSystemService(android.content.ClipboardManager.class)
+                .setPrimaryClip(android.content.ClipData.newPlainText("Conversation 人物 ID", person.id));
     }
 
     private void showInitiativeSettings() {
@@ -935,6 +1401,7 @@ public final class MainActivity extends ComponentActivity {
     private void queueMemories(boolean resume) { queueMemories(resume, null); }
 
     private void queueMemories(boolean resume, String text) {
+        if (localFrozen) return;
         if (closed || changingPerson || activePerson == null || !connection.isReady()) return;
         if (resume || MemoryRebuild.pending(activePerson.directory)) MemoryWork.resume(this);
         else if (text != null && ChatSession.needsPromptConsolidation(text)) MemoryWork.enqueue(this);
@@ -944,7 +1411,7 @@ public final class MainActivity extends ComponentActivity {
     private void showPeople() {
         ComposeUi.Panel panel = page("人物", "people", false);
         panel.onResume = this::showPeople;
-        if (activePerson != null) {
+        if (activePerson != null && !localFrozen) {
             panel.rows.add(section("現在の相手を編集", new ComposeUi.Row("名前を編集", this::showEditDisplayName, 4)));
             panel.rows.add(section("現在の相手を編集", new ComposeUi.Row("人物アイコンを設定", this::showPersonIcon, 2)));
         }
@@ -963,7 +1430,9 @@ public final class MainActivity extends ComponentActivity {
                 switchPerson(person);
             }, 5);
             row.checked = activePerson != null && person.id.equals(activePerson.id);
-            if (row.checked) row.description = "現在の会話相手";
+            PcHandoff.Ownership owner = handoff.get(person.id);
+            if (owner != null) row.description = owner.active() ? "PC に引き継ぎ済み" : "PC への引き継ぎを保留中";
+            else if (row.checked) row.description = "現在の会話相手";
             panel.rows.add(section("会話の相手", row));
         }
         if (!roster.isEmpty()) {
@@ -992,7 +1461,7 @@ public final class MainActivity extends ComponentActivity {
             final int version=compose.getPageVersion();
             worker.execute(()->{
                 try {
-                    synchronized(storeGate) { requireCurrentPerson();if(!person.id.equals(activePerson.id)) throw new java.io.IOException("人物が変わりました。");people.setDisplayName(person.id,value); }
+                    synchronized(storeGate) { requireLocalWrites();if(!person.id.equals(activePerson.id)) throw new java.io.IOException("人物が変わりました。");people.setDisplayName(person.id,value); }
                     ui(()->{
                         if(activePerson==null||!person.id.equals(activePerson.id)) return;
                         compose.setPersonName(person.displayName);
@@ -1011,7 +1480,10 @@ public final class MainActivity extends ComponentActivity {
         if (person == null) { compose.setPersonIcon(null); return; }
         reader.execute(() -> {
             try {
-                byte[] image = people.icon(person.id);
+                File icon = new File(person.directory, "icon.png");
+                byte[] image = PcHandoff.fenced(this, person.id)
+                        ? icon.isFile() ? ImageVault.read(person.directory, icon) : new byte[0]
+                        : people.icon(person.id);
                 final android.graphics.Bitmap bitmap = image.length == 0 ? null : PersonIcon.decode(image);
                 ui(() -> { if (activePerson != null && person.id.equals(activePerson.id)) compose.setPersonIcon(bitmap); });
             } catch (Exception error) { ui(() -> { compose.setPersonIcon(null); showError(safeError(error)); }); }
@@ -1032,16 +1504,9 @@ public final class MainActivity extends ComponentActivity {
         if (person == null || changingPerson || !compose.isPageVisible("profile", version)) return;
         reader.execute(() -> {
             try {
-                JSONObject snapshot;
-                synchronized (storeGate) {
-                    if (activePerson == null || !person.id.equals(activePerson.id)) return;
-                    requireCurrentPerson();
-                    String result = nativeContext(bytes(""));
-                    if (result.isEmpty()) throw new java.io.IOException(nativeLastError());
-                    snapshot = new JSONObject(result);
-                }
+                JSONObject snapshot = readProfileContext(person);
                 JSONObject sections = ChatSession.profileSections(snapshot);
-                MemoryRebuild.Progress rebuild = new MemoryRebuild(person.directory).progress();
+                MemoryRebuild.Progress rebuild = localFrozen ? new MemoryRebuild.Progress("", false, false, false) : new MemoryRebuild(person.directory).progress();
                 ui(() -> {
                     if (!compose.isPageVisible("profile", version) || changingPerson || activePerson == null || !person.id.equals(activePerson.id)) return;
                     ComposeUi.Panel panel = page("プロフィール", "profile", true);
@@ -1055,7 +1520,7 @@ public final class MainActivity extends ComponentActivity {
                         Runnable details = !value.isBlank() || fact.optLong("revision") > 0 ? () -> showProfileFact(label, displayed, fact) : null;
                         panel.blocks.add(new ComposeUi.Block(label, displayed, !value.isBlank(), details));
                     }
-                    panel.featuredRows.add(entry("プロフィールを編集", "", 2, () -> showEditProfile(person, values)));
+                    if (!localFrozen || pcOwned) panel.featuredRows.add(entry("プロフィールを編集", "", 2, () -> showEditProfile(person, values)));
                     if (!rebuild.text.isEmpty()) {
                         panel.blocks.add(0, new ComposeUi.Block("一括整理の進捗", rebuild.text));
                         if (rebuild.profile) {
@@ -1067,7 +1532,7 @@ public final class MainActivity extends ComponentActivity {
                             }));
                         }
                     }
-                    else panel.rows.add(section("記録", entry("過去の会話から作る", "過去の発言からプロフィールを整理します", 2, this::requestProfileRebuild)));
+                    else if (!localFrozen) panel.rows.add(section("記録", entry("過去の会話から作る", "過去の発言からプロフィールを整理します", 2, this::requestProfileRebuild)));
                     ComposeUi.Row memory = entry("会話の記憶", "会話と体験を読む", 3, this::showMemory);
                     memory.section = "記録";
                     panel.rows.add(memory);
@@ -1081,6 +1546,17 @@ public final class MainActivity extends ComponentActivity {
                 compose.showPage(failed);
             }); }
         });
+    }
+
+    private JSONObject readProfileContext(PersonRegistry.Person person) throws Exception {
+        if (isPcPerson(person)) return requirePc().call(PcClient.command(person.id, "recall").put("text", ""));
+        synchronized (storeGate) {
+            requireCurrentPerson();
+            if (!person.id.equals(activePerson.id)) throw new java.io.IOException("人物が変わりました。");
+            String result = nativeContext(bytes(""));
+            if (result.isEmpty()) throw new java.io.IOException(nativeLastError());
+            return new JSONObject(result);
+        }
     }
 
     private void showEditProfile(PersonRegistry.Person person, java.util.Map<String, String> original) {
@@ -1111,8 +1587,9 @@ public final class MainActivity extends ComponentActivity {
             if (changes.length() == 0) return;
             worker.execute(() -> {
                 try {
-                    synchronized (storeGate) {
-                        requireCurrentPerson();
+                    if (isPcPerson(person)) requirePc().call(PcClient.command(person.id, "profile_edit").put("text", changes.toString()));
+                    else synchronized (storeGate) {
+                        requireLocalWrites();
                         if (!person.id.equals(activePerson.id)) throw new java.io.IOException("人物が変わりました。");
                         requireSuccess(nativeEditProfile(bytes(changes.toString())));
                     }
@@ -1178,15 +1655,8 @@ public final class MainActivity extends ComponentActivity {
         final String key = compose.getPageKey();
         reader.execute(() -> {
             try {
-                final JSONObject snapshot;
-                synchronized (storeGate) {
-                    requireCurrentPerson();
-                    if (!person.id.equals(activePerson.id)) return;
-                    String result = nativeContext(bytes(""));
-                    if (result.isEmpty()) throw new java.io.IOException(nativeLastError());
-                    snapshot = new JSONObject(result);
-                }
-                final boolean rebuilding = MemoryRebuild.pending(person.directory);
+                final JSONObject snapshot = readProfileContext(person);
+                final boolean rebuilding = !localFrozen && MemoryRebuild.pending(person.directory);
                 final String rebuildStatus = rebuilding ? new MemoryRebuild(person.directory).status() : "";
                 ui(() -> {
                     if (!compose.isPageVisible(key, version) || requestedView != memoryView || changingPerson || activePerson == null || !person.id.equals(activePerson.id)) return;
@@ -1209,11 +1679,11 @@ public final class MainActivity extends ComponentActivity {
                     panel.featuredRows.add(entry("短期記憶（直近30往復）", "最近の会話を原文で読む", 0, () -> showMemoryHistory(person, snapshot, false)));
                     panel.featuredRows.add(entry("中期記憶（" + (episodes == null ? 0 : episodes.length()) + "件）",
                             "体験を開いて、日・場面・出来事をたどる", 3, () -> showMemoryHistory(person, snapshot, true)));
-                    if (!rebuilding) {
+                    if (!rebuilding && !localFrozen) {
                         ComposeUi.Row rebuild = entry("過去の記憶を階層に整理", "過去の会話を読み直します", 4, this::requestMemoryRebuild);
                         rebuild.section = "整理の操作"; panel.rows.add(rebuild);
                     }
-                    if (!semanticStatus.isEmpty()) panel.blocks.add(new ComposeUi.Block("端末内の検索", semanticStatus));
+                    if (!semanticStatus.isEmpty()) panel.blocks.add(new ComposeUi.Block(pcOwned ? "PC の検索" : "端末内の検索", semanticStatus));
                     compose.showPage(panel);
                 });
             } catch (Exception error) { ui(() -> {
@@ -1360,11 +1830,12 @@ public final class MainActivity extends ComponentActivity {
         reader.execute(() -> {
             try {
                 final JSONObject page;
-                synchronized (storeGate) {
+                JSONObject query = new JSONObject().put("root_key", rootKey).put("parent_key", node.getString("key"))
+                        .put("scope", node.getString("scope")).put("after_id", afterId);
+                if (isPcPerson(person)) page = requirePc().call(PcClient.command(person.id, "episode_children").put("text", query.toString()));
+                else synchronized (storeGate) {
                     requireCurrentPerson();
                     if (!person.id.equals(activePerson.id)) return;
-                    JSONObject query = new JSONObject().put("root_key", rootKey).put("parent_key", node.getString("key"))
-                            .put("scope", node.getString("scope")).put("after_id", afterId);
                     String result = nativeEpisodeChildren(bytes(query.toString()));
                     if (result.isEmpty()) throw new java.io.IOException(nativeLastError());
                     page = new JSONObject(result);
@@ -1397,6 +1868,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void showPersonIcon() {
+        if (localFrozen) return;
         if (activePerson == null) return;
         ComposeUi.Panel panel = page("人物アイコン", "person-icon", true);
         panel.message = "この人物の会話に表示するアイコンを選びます。";
@@ -1445,6 +1917,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void deletePerson(PersonRegistry.Person person) {
+        if (PcHandoff.fenced(this, person.id)) { showError("PC に引き継いだ人物と引き継ぎ保留中の人物は端末から削除できません。"); return; }
         if (busy || MemoryWork.isRunning()) return;
         if(!saveDraft()) return; changingPerson = true; setBusy(true);
         syncTimer.removeCallbacks(autoSync);
@@ -1501,9 +1974,11 @@ public final class MainActivity extends ComponentActivity {
         syncTimer.removeCallbacks(autoSync);
         worker.execute(() -> {
             try {
+                PcHandoff.Ownership target = handoff.get(person.id);
+                if (target != null && target.active()) requirePcOwner(person.id, requirePc().call(person.id, "person_activate"));
                 synchronized (storeGate) {
                     requireOpen();
-                    requireSuccess(nativeSwitchPerson(bytes(person.directory.getAbsolutePath()), bytes("")));
+                    requireSuccess(nativeSwitchPerson(bytes(target != null && target.active() ? "" : person.directory.getAbsolutePath()), bytes("")));
                     try { people.activate(person.id); }
                     catch (Exception error) { restorePerson(); throw error; }
                 }
@@ -1515,7 +1990,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void restorePerson() throws Exception {
-        String error = nativeSwitchPerson(bytes(activePerson == null ? "" : activePerson.directory.getAbsolutePath()), bytes(""));
+        String error = nativeSwitchPerson(bytes(activePerson == null || pcOwned ? "" : activePerson.directory.getAbsolutePath()), bytes(""));
         if (!error.isEmpty()) { ready = false; throw new java.io.IOException("元の人物を開き直せませんでした。アプリを再起動してください。"); }
     }
     private static void requireSuccess(String error) throws java.io.IOException {
@@ -1592,6 +2067,19 @@ public final class MainActivity extends ComponentActivity {
     private void showGitBackup() {
         ComposeUi.Panel panel = page("バックアップ", "backup", true);
         panel.onResume = this::showGitBackup;
+        if (localFrozen) {
+            if (pcOwned) {
+                panel.blocks.add(new ComposeUi.Block("PC での GitHub 保存", gitStatus.isEmpty() ? "PC から保存状況を確認できます。" : gitStatus));
+                if (activePerson.repository != null) {
+                    panel.blocks.add(new ComposeUi.Block("保存先", activePerson.repository));
+                    panel.rows.add(entry("人物 ID をコピー", activePerson.id, 4, () -> copyPcPersonId(activePerson)));
+                }
+                panel.featuredRows.add(entry("PC で今すぐ保存", "保存先と認証情報は PC で管理します", 1, () -> pcBackup(true)));
+                panel.rows.add(entry("状況を更新", "", 4, () -> pcBackup(false)));
+                panel.rows.add(entry("データの復元キーを書き出す", "", 4, this::exportImageRecovery));
+            } else panel.rows.add(entry("保留中の引き継ぎ", "PC 接続で再開または中止できます", 5, this::showPcConnection));
+            compose.showPage(panel); return;
+        }
         if (activePerson == null) {
             panel.message = "人物を追加すると、その人物の会話と記憶を書き出せます。";
             panel.rows.add(entry("人物を追加・読み込む", "人物の管理へ", 2, this::showPeople));
@@ -1612,6 +2100,31 @@ public final class MainActivity extends ComponentActivity {
         panel.blocks.add(new ComposeUi.Block("画像の送信と書き出し", "会話で参照する画像はOpenAIに送信します。生成時は指示文をOpenAIに送信します。画像の「保存」はダウンロードへの通常画像の書き出しです。以前のGit履歴や書き出し済みファイルは今回の暗号化では消えません。"));
         panel.rows.add(section("復元キー", entry("データの復元キーを書き出す", "紛失すると、端末を失った際にデータを復元できません", 4, this::exportImageRecovery)));
         compose.showPage(panel);
+    }
+
+    private void pcBackup(boolean start) {
+        PersonRegistry.Person person = activePerson;
+        if (person == null || !pcOwned) return;
+        reader.execute(() -> {
+            try {
+                JSONObject report = requirePc().call(person.id, start ? "backup_run" : "backup_status");
+                String status = switch (report.optString("status")) {
+                    case "not_configured" -> "この人物の GitHub トークンを PC で設定してください。";
+                    case "disabled" -> "この人物には GitHub 保存先がありません。";
+                    case "pending_rebind", "conflict" -> "PC で GitHub の保存先・履歴を確認してください。";
+                    case "local_error", "remote_error" -> "GitHub への保存に失敗しました。PC の状態を確認してください。";
+                    case "synced", "recovered", "unchanged" -> "GitHub に保存済み（カーソル " + report.optLong("cursor") + "）";
+                    default -> "PC の保存状況を取得しました。";
+                };
+                ui(() -> {
+                    if (!isPcPerson(person)) return;
+                    gitStatus = report.optBoolean("running") ? "PC から GitHub に保存しています" : status;
+                    if (compose.isPageVisible("backup", compose.getPageVersion())) showGitBackup();
+                });
+            } catch (Exception error) { ui(() -> {
+                if (isPcPerson(person)) { gitStatus = safeError(error); refreshManagementStatus(); }
+            }); }
+        });
     }
 
     private void exportImageRecovery() {
@@ -1715,11 +2228,11 @@ public final class MainActivity extends ComponentActivity {
 
     private void scheduleGitSync() {
         syncTimer.removeCallbacks(autoSync);
-        if (!closed && !changingPerson && activePerson != null && activePerson.repository != null) syncTimer.postDelayed(autoSync, 120_000);
+        if (!closed && !changingPerson && !localFrozen && activePerson != null && activePerson.repository != null) syncTimer.postDelayed(autoSync, 120_000);
     }
 
     private void queueGitSync(boolean report) {
-        if (!ready || closed || changingPerson || activePerson == null || activePerson.repository == null || isDestroyed()) return;
+        if (!ready || closed || changingPerson || localFrozen || activePerson == null || activePerson.repository == null || isDestroyed()) return;
         final PersonRegistry.Person person = activePerson;
         if(new File(person.directory,".git-rebind.json").exists()) { gitStatus="Git保存先の移行を再開してください。";if(report) showError(gitStatus);return; }
         gitStatus = "Gitに保存しています";
@@ -1727,13 +2240,14 @@ public final class MainActivity extends ComponentActivity {
         // Capture on the chat worker; network work must never read the subsequently active database.
         worker.execute(() -> {
             synchronized (syncingPeople) {
+                if (PcHandoff.fenced(this, person.id) || activePerson == null || !person.id.equals(activePerson.id)) return;
                 if (!syncingPeople.add(person.id)) {
                     if (report) ui(() -> showError("この人物のGit保存を進めています。"));
                     return;
                 }
             }
             try {
-                synchronized (storeGate) { requireCurrentPerson(); }
+                synchronized (storeGate) { requireLocalWrites(); }
                 String token = new GitHubTokenStore(this, person.id).get();
                 if (token.isEmpty()) throw new java.io.IOException("GitHubトークンの設定待ちです。会話は端末に保存されています。");
                 ImageVault.keys.requireRecovery(person.directory);
@@ -1742,7 +2256,7 @@ public final class MainActivity extends ComponentActivity {
                 GitHubBackup.SyncState prior = stateFile.exists() ? GitHubBackup.SyncState.fromJson(new JSONObject(
                         new String(DataFiles.read(person.directory,stateFile), StandardCharsets.UTF_8))) : GitHubBackup.SyncState.empty();
                 JSONObject delta;
-                synchronized (storeGate) { requireCurrentPerson(); delta = new JSONObject(nativeArchiveDelta(prior.cursor)); }
+                synchronized (storeGate) { requireLocalWrites(); delta = new JSONObject(nativeArchiveDelta(prior.cursor)); }
                 if (delta.has("error")) throw new java.io.IOException("保存する履歴を読み出せませんでした。");
                 if(new File(person.directory,"display-name.json").isFile()) delta.put("display_name",person.displayName);
                 byte[] icon = people.icon(person.id);
@@ -1786,11 +2300,11 @@ public final class MainActivity extends ComponentActivity {
 
     private void exportArchive() {
         final PersonRegistry.Person person=activePerson;
-        if(person==null) return;
+        if(person==null || localFrozen) return;
         worker.execute(() -> {
             final File completed;
             try(BackupArchive writer=new BackupArchive(person.directory,new File(person.directory,"export"))) {
-                synchronized(storeGate) { requireCurrentPerson(); requireSuccess(nativeExport(writer)); }
+                synchronized(storeGate) { requireLocalWrites(); requireSuccess(nativeExport(writer)); }
                 writer.finish(); completed=writer.directory;
             } catch(Exception error) { ui(() -> showError(safeError(error))); return; }
             ui(() -> {
@@ -1805,7 +2319,7 @@ public final class MainActivity extends ComponentActivity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if(request==86) {
-            if(result!=RESULT_OK||data==null||data.getData()==null) return;
+            if(result!=RESULT_OK||data==null||data.getData()==null||localFrozen) return;
             final Uri uri=data.getData();
             worker.execute(()->{
                 try(java.io.InputStream input=getContentResolver().openInputStream(uri)) {
@@ -1832,7 +2346,7 @@ public final class MainActivity extends ComponentActivity {
         if (request == 84) {
             final PersonRegistry.Person person = activePerson;
             final String selectedPerson = pendingAttachmentPersonId; pendingAttachmentPersonId = "";
-            if (result != RESULT_OK || data == null || person == null) return;
+            if (result != RESULT_OK || data == null || person == null || (localFrozen && !pcOwned)) return;
             if (!person.id.equals(selectedPerson)) { showError("選択中の人物が変わりました。もう一度添付してください。"); return; }
             List<Uri> sources = new ArrayList<>();
             if (data.getClipData() != null) for (int i = 0; i < data.getClipData().getItemCount(); i++) sources.add(data.getClipData().getItemAt(i).getUri());
@@ -1844,7 +2358,7 @@ public final class MainActivity extends ComponentActivity {
                 try {
                     StringBuilder attachments = new StringBuilder(previous);
                     for (Uri source : sources) {
-                        AttachmentFiles.Ref ref = AttachmentMedia.importUri(this, person.directory, source);
+                        AttachmentFiles.Ref ref = AttachmentMedia.importUri(this, person.directory, source, pcOwned ? requirePc() : null);
                         if (attachments.length() > 0) attachments.append('\n');
                         attachments.append(ref.markdown());
                     }
@@ -1856,7 +2370,7 @@ public final class MainActivity extends ComponentActivity {
         }
         if (request == 83) {
             final String personId = pendingIconPersonId; pendingIconPersonId = "";
-            if (result != RESULT_OK || data == null || data.getData() == null) return;
+            if (result != RESULT_OK || data == null || data.getData() == null || localFrozen) return;
             if (activePerson == null || !activePerson.id.equals(personId)) {
                 showError("画像を選ぶ人物が変わりました。人物アイコンからもう一度選んでください。"); return;
             }
@@ -1913,6 +2427,8 @@ public final class MainActivity extends ComponentActivity {
         synchronized (storeGate) { closed = true; }
         armInitiative(false);
         syncTimer.removeCallbacks(autoSync);
+        syncTimer.removeCallbacks(pcPoll);
+        if (pc != null) pc.close();
         if (session != null) session.cancel();
         if (semanticMemory != null) semanticMemory.close();
         if (connection != null) connection.cancel();
@@ -1982,11 +2498,13 @@ public final class MainActivity extends ComponentActivity {
         resumed = true;
         refreshMessages();
         armInitiative(true);
+        armPcPoll();
     }
 
     @Override public void onPause() {
         resumed = false;
         armInitiative(false);
+        armPcPoll();
         if (connection != null) connection.setForeground(false);
         if (compose != null) saveDisplaySettings();
         draftSavedOnPause = saveDraft();
@@ -1995,7 +2513,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     @Override protected void onStop() {
-        InitiativeWork.leaveForeground(this, ready && activePerson != null && !changingPerson
+        InitiativeWork.leaveForeground(this, ready && activePerson != null && !changingPerson && !localFrozen
                 && !isChangingConfigurations() && draftSavedOnPause && connection != null && connection.isReady());
         super.onStop();
     }

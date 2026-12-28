@@ -197,6 +197,21 @@ continuity_save :: proc(through_id: i64, value: json.Value, delta:bool=false) ->
  if merged==nil do return false
  state:=strings.clone(string(merged))
  defer delete(state)
+ // Incoming deltas were fully validated above. Limit only the recent summaries,
+ // after retaining mood and trust. All original trees are indexed below.
+ if delta && len(state)>CONTINUITY_MAX_BYTES {
+  limit:=fmt.caprintf("%d",CONTINUITY_MAX_BYTES)
+  defer delete(limit)
+  fitted:=json_query(`WITH base AS (SELECT json_set(?1,'$.episodes',json('[]')) AS state),
+   roots AS (SELECT key,json_remove(value,'$.children') AS entry FROM json_each(?1,'$.episodes')),
+   sizes AS (SELECT key,entry,sum(length(CAST(entry AS BLOB))+1) OVER(ORDER BY key DESC)-1 AS bytes FROM roots)
+   SELECT json_set(state,'$.episodes',json((SELECT json_group_array(json(entry)) FROM
+    (SELECT entry FROM sizes WHERE bytes<=CAST(?2 AS INTEGER)-length(CAST(base.state AS BLOB)) ORDER BY key))))
+   FROM base`,state,limit)
+  if fitted==nil do return false
+  delete(state)
+  state=strings.clone(string(fitted))
+ }
  if !continuity_revision_valid(through_id,state) do return false
  compact:=episode_compact(state)
  if compact==nil do return false

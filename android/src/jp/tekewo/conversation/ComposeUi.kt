@@ -118,6 +118,7 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
     var attachments by mutableStateOf("")
     var generateImages by mutableStateOf(false)
     var mediaDirectory by mutableStateOf<File?>(null)
+    var materializeAssistantMedia by mutableStateOf(true)
     var onAttach by mutableStateOf<Runnable?>(null)
     var streaming by mutableStateOf("")
     private var replying by mutableStateOf(false)
@@ -656,8 +657,8 @@ class ComposeUi(activity: ComponentActivity, private val onMenu: Runnable,
     @Composable private fun MessageBody(text: String, size: Int = textSize) {
         val style = chatTextStyle(size)
         val directory = mediaDirectory
-        val rendered by produceState(text, text, directory) {
-            value = if (directory != null && text.contains("![") && text.contains("(https://"))
+        val rendered by produceState(text, text, directory, materializeAssistantMedia) {
+            value = if (materializeAssistantMedia && directory != null && text.contains("![") && text.contains("(https://"))
                 withContext(Dispatchers.IO) { try { AttachmentMedia.response(directory, text) } catch (_: Exception) { text } }
             else text
         }
