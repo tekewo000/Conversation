@@ -7,6 +7,8 @@ using System.Text;
 
 public static class ConversationUiSmoke {
     private delegate bool WindowVisitor(IntPtr window, IntPtr state);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowRect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")]
     private static extern bool EnumWindows(WindowVisitor visitor, IntPtr state);
     [DllImport("user32.dll")]
@@ -19,6 +21,12 @@ public static class ConversationUiSmoke {
     public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")]
     public static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetWindowRect(IntPtr window, out WindowRect rect);
+    [DllImport("user32.dll")]
+    public static extern bool PrintWindow(IntPtr window, IntPtr destination, uint flags);
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam,
                                                       uint flags, uint timeout, out IntPtr result);
@@ -29,6 +37,10 @@ public static class ConversationUiSmoke {
     public static extern bool PostMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 
     public static IntPtr FindWindowForProcess(uint processId) {
+        return FindWindowForProcess(processId, "Conversation.Daemon.Desktop");
+    }
+
+    public static IntPtr FindWindowForProcess(uint processId, string className) {
         IntPtr found = IntPtr.Zero;
         EnumWindows((window, state) => {
             uint owner;
@@ -36,7 +48,7 @@ public static class ConversationUiSmoke {
             if (owner != processId) return true;
             var name = new StringBuilder(128);
             GetClassName(window, name, name.Capacity);
-            if (name.ToString() != "Conversation.Daemon.Desktop") return true;
+            if (name.ToString() != className) return true;
             found = window;
             return false;
         }, IntPtr.Zero);
@@ -56,6 +68,24 @@ public static class ConversationUiSmoke {
         IntPtr ok = SendMessageText(window, 0x000D, new IntPtr(text.Capacity), text, 0x0002, 2000, out result);
         if (ok == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
         return text.ToString();
+    }
+
+    public static string ReadComboItem(IntPtr window, int index) {
+        var itemIndex = new IntPtr(index);
+        int length = Send(window, 0x0149, itemIndex, IntPtr.Zero);
+        if (length < 0 || length > 4096) throw new ArgumentOutOfRangeException(nameof(index));
+        var text = new StringBuilder(length + 1);
+        IntPtr result;
+        IntPtr ok = SendMessageText(window, 0x0148, itemIndex, text, 0x0002, 2000, out result);
+        if (ok == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (result.ToInt32() != length) throw new InvalidOperationException("The combo item changed during the test.");
+        return text.ToString();
+    }
+
+    public static int[] WindowSize(IntPtr window) {
+        WindowRect rect;
+        if (!GetWindowRect(window, out rect)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return new[] { rect.Right - rect.Left, rect.Bottom - rect.Top };
     }
 }
 '@

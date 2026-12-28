@@ -17,6 +17,7 @@ create_controls :: proc(ui: ^Desktop) {
     ui.subtitle = label(ui, "PC ホスト")
     ui.status = control(ui, "STATIC", "待機中", win.SS_CENTER | win.SS_CENTERIMAGE | win.SS_ENDELLIPSIS, 0)
     ui.connection_heading = label(ui, "スマホとの接続")
+    ui.github_button = button(ui, "GitHub バックアップ", ID_GITHUB)
     ui.address_label = label(ui, "接続先 IPv4")
     ui.address = combo(ui, ID_ADDRESS)
     ui.start = button(ui, "ホストを起動", ID_START)
@@ -87,7 +88,8 @@ layout :: proc(ui: ^Desktop) {
     place(ui, ui.subtitle, 32, 57, right - 183, 20)
     place(ui, ui.status, right - 128, 32, 128, 30)
 
-    place(ui, ui.connection_heading, 44, 98, right - 44, 25)
+    place(ui, ui.connection_heading, 44, 98, right - 206, 25)
+    place(ui, ui.github_button, right - 148, 96, 148, 30)
     place(ui, ui.address_label, 44, 126, right - 44, 20)
     place(ui, ui.address, 44, 152, right - 326, 235)
     place(ui, ui.start, right - 274, 148, 117, 32)
@@ -204,7 +206,7 @@ refresh_appearance :: proc(ui: ^Desktop) {
 
     for handle in ([]win.HWND{
         ui.subtitle, ui.status, ui.address_label, ui.address, ui.start, ui.copy_token, ui.connection_note, ui.account,
-        ui.login, ui.usage_note, ui.usage, ui.notice, ui.refresh, ui.save,
+        ui.login, ui.usage_note, ui.usage, ui.notice, ui.refresh, ui.save, ui.github_button,
         ui.updates.version, ui.updates.detail, ui.updates.check, ui.updates.action,
         ui.reply.model_label, ui.reply.model, ui.reply.effort_label, ui.reply.effort, ui.reply.fast,
         ui.memory.model_label, ui.memory.model, ui.memory.effort_label, ui.memory.effort, ui.memory.fast,
@@ -238,10 +240,14 @@ refresh_appearance :: proc(ui: ^Desktop) {
 }
 
 make_font :: proc(ui: ^Desktop, size, weight: i32) -> win.HFONT {
+    return make_system_font(ui.dpi, size, weight)
+}
+
+make_system_font :: proc(dpi, size, weight: i32) -> win.HFONT {
     metrics := win.NONCLIENTMETRICSW{cbSize = size_of(win.NONCLIENTMETRICSW)}
     win.SystemParametersInfoW(win.SPI_GETNONCLIENTMETRICS, metrics.cbSize, &metrics, 0)
     font := metrics.lfMessageFont
-    font.lfHeight = -scale(ui, size)
+    font.lfHeight = -(size * dpi + 48) / 96
     font.lfWeight = weight
     return win.CreateFontIndirectW(&font)
 }

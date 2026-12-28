@@ -85,6 +85,10 @@ verify_repository :: proc(transport: Transport, name: string) -> (Repository, Fa
     if !valid_repository(name) do return {}, .Local
     response, ok := response_object(transport.request(transport.data, "GET", fmt.aprintf("/repos/%s", name), nil), 200)
     if !ok do return {}, .Remote
+    return parse_repository(response, name)
+}
+
+parse_repository :: proc(response: json.Object, name: string) -> (Repository, Failure) {
     private, private_ok := response["private"].(json.Boolean)
     id, id_ok := integer_value(response, "id")
     branch := string_value(response, "default_branch")

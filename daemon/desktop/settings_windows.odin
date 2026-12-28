@@ -17,6 +17,10 @@ API :: struct {
     device_token: proc(user_data: rawptr, allocator: mem.Allocator) -> string,
     preferences: proc(user_data: rawptr, refresh: bool, allocator: mem.Allocator) -> string,
     save_preferences: proc(user_data: rawptr, body: string, allocator: mem.Allocator) -> string,
+    github_people: proc(user_data: rawptr, allocator: mem.Allocator) -> string,
+    // The token is borrowed for this call and wiped by the desktop immediately afterward.
+    github_configure: proc(user_data: rawptr, person: string, token: []byte, allocator: mem.Allocator) -> string,
+    github_backup: proc(user_data: rawptr, person: string, allocator: mem.Allocator) -> string,
     // Queues an update check or the action offered by the current update state.
     update: proc(user_data: rawptr, apply: bool),
     // Called before joining the worker so an interactive login can be cancelled.
@@ -377,6 +381,7 @@ update_enabled :: proc(ui: ^Desktop) {
     enable(ui.save, available && (ui.dirty || needs_save) && selected_model(ui, ui.reply.model).id != "" &&
         selected_model(ui, ui.memory.model).id != "" && ui.api.save_preferences != nil)
     enable(ui.usage, ui.host.authenticated)
+    enable(ui.github_button, ui.github.registered && ui.host.update_state != "applying")
     refresh_update_controls(ui)
 }
 

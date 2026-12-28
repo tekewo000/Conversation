@@ -30,6 +30,7 @@ ID_MEMORY_FAST :: 122
 ID_REFRESH :: 130
 ID_SAVE :: 131
 ID_USAGE :: 132
+ID_GITHUB :: 133
 ID_UPDATE_CHECK :: 141
 ID_UPDATE_ACTION :: 142
 ID_UPDATE_VERSION :: 143
@@ -58,6 +59,8 @@ Desktop :: struct {
     title, subtitle, status, connection_heading, address_label, connection_note, account: win.HWND,
     address, start, login, copy_token, models_heading, usage_heading, usage_note: win.HWND,
     usage, refresh, save, notice: win.HWND,
+    github_button: win.HWND,
+    github: GitHub_Dialog,
     updates: Update_Controls,
     reply, memory: Model_Controls,
     body_font, heading_font, title_font: win.HFONT,
@@ -80,10 +83,15 @@ run :: proc(api: API) {
     mem.dynamic_arena_init(&ui.host_memory)
     mem.dynamic_arena_init(&ui.settings_memory)
     mem.dynamic_arena_init(&ui.job.memory)
+    mem.dynamic_arena_init(&ui.github.people_memory)
+    mem.dynamic_arena_init(&ui.github.job.memory)
     context.temp_allocator = mem.dynamic_arena_allocator(&ui.scratch)
     defer {
         if ui.api.shutdown != nil do ui.api.shutdown(ui.api.user_data)
         reset_job(&ui)
+        reset_github_job(&ui.github)
+        mem.dynamic_arena_destroy(&ui.github.job.memory)
+        mem.dynamic_arena_destroy(&ui.github.people_memory)
         delete(ui.attempted_revision)
         delete(ui.updates.notified_available)
         delete(ui.updates.notified_ready)
@@ -114,6 +122,8 @@ run :: proc(api: API) {
         return
     }
     defer win.UnregisterClassW(wide(WINDOW_CLASS), ui.instance)
+    register_github_window(&ui)
+    defer if ui.github.registered do win.UnregisterClassW(wide(GITHUB_WINDOW_CLASS), ui.instance)
 
     window := win.CreateWindowExW(0, wide(WINDOW_CLASS), wide(APP_TITLE), WINDOW_STYLE,
         win.CW_USEDEFAULT, win.CW_USEDEFAULT, WINDOW_WIDTH, WINDOW_HEIGHT, nil, nil, ui.instance, &ui)
@@ -137,13 +147,14 @@ run :: proc(api: API) {
 
     message: win.MSG
     for win.GetMessageW(&message, nil, 0, 0) > 0 {
-        if !win.IsWindowVisible(window) || !win.IsDialogMessageW(window, &message) {
+        dialog := ui.github.window if ui.github.window != nil else window
+        if !win.IsWindowVisible(dialog) || !win.IsDialogMessageW(dialog, &message) {
             win.TranslateMessage(&message)
             win.DispatchMessageW(&message)
         }
         mem.dynamic_arena_free_all(&ui.scratch)
     }
-    if win.IsWindow(window) do win.DestroyWindow(window)
+    if win.IsWindow(window) do exit_window(&ui)
     delete_appearance(&ui)
 }
 
@@ -172,7 +183,7 @@ window_proc :: proc "system" (window: win.HWND, message: win.UINT, wparam: win.W
     case win.WM_SYSCOMMAND:
         command := wparam & 0xfff0
         if command == SYSTEM_EXIT {
-            exit_window(ui)
+            if request_close_github(ui, exit_app = true) do exit_window(ui)
             return 0
         }
         if command == win.SC_MINIMIZE && ui.tray_present {
@@ -253,7 +264,9 @@ handle_command :: proc(ui: ^Desktop, id, event: win.UINT) {
     case ID_SHOW:
         show_window(ui)
     case ID_EXIT:
-        exit_window(ui)
+        if request_close_github(ui, exit_app = true) do exit_window(ui)
+    case ID_GITHUB:
+        if event == win.BN_CLICKED && win.IsWindowEnabled(ui.github_button) do open_github_window(ui)
     case ID_ADDRESS:
         if event == win.CBN_SELCHANGE {
             update_connection_note(ui)
@@ -302,6 +315,10 @@ handle_command :: proc(ui: ^Desktop, id, event: win.UINT) {
 
 show_window :: proc(ui: ^Desktop) {
     if ui.exiting do return
+    if ui.github.window != nil {
+        win.SetForegroundWindow(ui.github.window)
+        return
+    }
     win.ShowWindow(ui.window, win.SW_RESTORE)
     win.SetForegroundWindow(ui.window)
     if win.GetFocus() == ui.window {
@@ -317,6 +334,7 @@ show_window :: proc(ui: ^Desktop) {
 exit_window :: proc(ui: ^Desktop) {
     if ui.exiting do return
     ui.exiting = true
+    destroy_github_window(ui)
     win.DestroyWindow(ui.window)
 }
 

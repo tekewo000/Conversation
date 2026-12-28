@@ -37,6 +37,17 @@ ensure_token :: proc(path: string) -> bool {
 run :: proc(args: []string) -> string {
     if len(args) < 1 do return USAGE
     mode := args[0]
+    when #config(CONVERSATION_OFFLINE_TEST, false) {
+        if mode == "--test-github-fixture" {
+            if len(args) != 3 || args[1] != "--data" || args[2] == "" do return USAGE
+            dir := args[2]
+            if !os.exists(dir) && os.mkdir_all(dir) != nil do return "Could not create fixture directory."
+            lock := lock_directory(dir)
+            if lock == win.INVALID_HANDLE_VALUE do return "Fixture directory is locked."
+            defer win.CloseHandle(lock)
+            return seed_github_fixture(dir)
+        }
+    }
     gui := mode == "--gui" || mode == "--tray"
     if !gui && mode != "--login" && mode != "--pair" && mode != "--serve" && mode != "--github-token" do return USAGE
     directory, model, memory_model, assets, person := "", "", "", "", ""

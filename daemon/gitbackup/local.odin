@@ -8,6 +8,7 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
+import win "core:sys/windows"
 
 Status :: enum {
     Disabled, Not_Configured, Pending_Rebind, Local_Error, Conflict, Remote_Error,
@@ -35,21 +36,29 @@ SYNC_FILE :: ".git-sync.json"
 enabled :: proc(directory: string) -> bool {
     path := fmt.aprintf("%s/%s", directory, TOKEN_FILE)
     defer delete(path)
-    return os.is_file(path)
+    attrs := win.GetFileAttributesW(win.utf8_to_wstring(path))
+    return attrs != win.INVALID_FILE_ATTRIBUTES && attrs & (win.FILE_ATTRIBUTE_DIRECTORY | win.FILE_ATTRIBUTE_REPARSE_POINT) == 0
 }
 
-// The host calls this from a local command while holding the data-directory lock.
-configure :: proc(directory, person: string, token: []byte) -> bool {
+// The host serializes changes to the person's token with any running backup.
+configure :: proc(directory, person: string, token: []byte, expected: Metadata = {}) -> bool {
     if !valid_person(person) || !valid_token(token) || !os.is_directory(directory) do return false
     arena: mem.Dynamic_Arena
     mem.dynamic_arena_init(&arena)
     defer mem.dynamic_arena_destroy(&arena)
     context.allocator = mem.dynamic_arena_allocator(&arena)
     meta, ok := read_meta(directory)
-    if !ok || meta.repository == "" do return false
+    if !ok || meta.repository == "" || (expected.repository_id != 0 &&
+       (meta.repository != expected.repository || meta.repository_id != expected.repository_id)) {
+        return false
+    }
     key, key_ok := read_secret(directory, "recovery.dpapi")
     defer wipe(key)
     if !key_ok || len(key) != 32 do return false
+    attrs := win.GetFileAttributesW(win.utf8_to_wstring(fmt.aprintf("%s/%s", directory, TOKEN_FILE)))
+    if attrs != win.INVALID_FILE_ATTRIBUTES && attrs & (win.FILE_ATTRIBUTE_DIRECTORY | win.FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return false
+    }
     protected, protect_ok := provider.protect_data(token)
     if !protect_ok do return false
     return replace_file(directory, TOKEN_FILE, protected)

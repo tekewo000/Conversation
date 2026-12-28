@@ -26,6 +26,11 @@ foreign winhttp {
 }
 
 https_request :: proc(data: rawptr, method, path: string, body: []byte) -> Response {
+    return https_request_with_timeouts(data, method, path, body, 15000, 30000, 120*time.Second)
+}
+
+https_request_with_timeouts :: proc(data: rawptr, method, path: string, body: []byte,
+                                    connect_timeout, io_timeout: i32, total: time.Duration) -> Response {
     if data == nil || (method != "GET" && method != "POST" && method != "PUT") ||
        (path != "/graphql" && !strings.has_prefix(path, "/repos/")) || len(body) > 64 * 1024 * 1024 {
         return {}
@@ -44,7 +49,7 @@ https_request :: proc(data: rawptr, method, path: string, body: []byte) -> Respo
     session := WinHttpOpen(win.utf8_to_wstring("Conversation-PC", context.allocator), WINHTTP_ACCESS_TYPE_NO_PROXY, nil, nil, 0)
     if session == nil do return {}
     defer WinHttpCloseHandle(session)
-    if !WinHttpSetTimeouts(session, 15000, 15000, 30000, 30000) do return {}
+    if !WinHttpSetTimeouts(session, connect_timeout, connect_timeout, io_timeout, io_timeout) do return {}
     connection := WinHttpConnect(session, win.utf8_to_wstring("api.github.com", context.allocator), 443, 0)
     if connection == nil do return {}
     defer WinHttpCloseHandle(connection)
@@ -70,7 +75,7 @@ https_request :: proc(data: rawptr, method, path: string, body: []byte) -> Respo
     if status < 200 || status >= 300 do return {int(status), nil}
     result := strings.builder_make()
     buffer: [8192]byte
-    for time.tick_since(started) < 120 * time.Second {
+    for time.tick_since(started) < total {
         read: u32
         if !WinHttpReadData(request, &buffer, len(buffer), &read) || strings.builder_len(result) + int(read) > 4 * 1024 * 1024 do return {}
         if read == 0 do return {int(status), bytes(strings.to_string(result))}

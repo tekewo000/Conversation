@@ -64,6 +64,9 @@ update_view :: proc(ui: ^Desktop) -> Update_View {
         } else if ui.worker != nil {
             view.detail = "現在の操作が完了すると更新できます。"
             view.can_act = false
+        } else if github_blocks_restart(ui) {
+            view.detail = "GitHub バックアップの設定を終えてから更新できます。"
+            view.can_act = false
         }
     }
     if ui.api.update == nil do view.can_act = false

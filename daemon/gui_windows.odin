@@ -284,6 +284,8 @@ run_desktop :: proc(h: ^Host, tray_only: bool, address, person, assets: string) 
         user_data=&ui, tray_only=tray_only && ui.authenticated && ui.configured && has_saved_settings(h),
         snapshot=gui_snapshot, start_host=gui_start, login=gui_login,
         device_token=gui_token, preferences=gui_preferences, save_preferences=gui_save,
+        github_people=gui_github_people, github_configure=gui_github_configure,
+        github_backup=gui_github_backup,
         update=gui_update, shutdown=gui_shutdown,
     })
     gui_shutdown(&ui)

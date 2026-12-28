@@ -10,6 +10,8 @@ Windows x64 では [PC 版のリリース](https://github.com/tekewo000/Conversa
 
 ## Windows の設定画面とスマホからの変更
 
+PC 版 0.12.2 から「GitHub バックアップ」で移行済みの人物と非公開の保存先を確認し、ホストを起動したままトークンを登録・更新できます。[バックアップの設定方法](daemon/START.md)
+
 PC の `Conversation.exe` を開くと、返信と記憶整理のモデル、推論強度（Effort）、Fast をそれぞれ設定できます。閉じる操作でタスクトレイに格納します。スマホからの変更には「PC のモデルと応答」がある Android 版が必要です。Android 0.12.0 では PC 側の画面で設定してください。[起動方法と設定の保存](daemon/START.md)
 
 ## 0.12.0　Windows PC への引き継ぎ

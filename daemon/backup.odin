@@ -14,6 +14,7 @@ Backup_Response :: struct {
     person_id, status: string,
     enabled, running: bool,
     cursor: i64,
+    configuring: bool `json:"-"`,
 }
 
 Backup_Call :: struct {
@@ -30,11 +31,14 @@ queue_backup :: proc(h: ^Host) {
 backup_status :: proc(h: ^Host, dir, id: string) -> Backup_Response {
     result, known := h.backup_results[id]
     if known do return result
-    result.person_id = id
-    result.enabled = gitbackup.enabled(dir)
     metadata, _ := profile_metadata(dir)
-    result.status = "ready" if result.enabled else ("not_configured" if metadata.repository != "" else "disabled")
-    if metadata.repository != "" do read_previous_backup(dir, id, &result)
+    return local_backup_status(dir, id, metadata.repository)
+}
+
+local_backup_status :: proc(dir, id, repository: string) -> Backup_Response {
+    result := Backup_Response{person_id=id, enabled=repository != "" && gitbackup.enabled(dir)}
+    result.status = "ready" if result.enabled else ("not_configured" if repository != "" else "disabled")
+    if repository != "" do read_previous_backup(dir, id, &result)
     return result
 }
 
@@ -115,59 +119,79 @@ record_backup :: proc(h: ^Host, response: Backup_Response) {
     }
 }
 
-backup_person :: proc(h: ^Host, dir, id: string) -> bool {
+backup_person :: proc(h: ^Host, dir, id: string) -> (more, retry_soon: bool) {
     sync.mutex_lock(&h.gate)
     if h.stopping {
         sync.mutex_unlock(&h.gate)
-        return false
+        return false, false
     }
     current := backup_status(h, dir, id)
+    if current.configuring || !current.enabled {
+        sync.mutex_unlock(&h.gate)
+        return false, false
+    }
+    when #config(CONVERSATION_OFFLINE_TEST, false) {
+        if !current.running {
+            sync.mutex_unlock(&h.gate)
+            return false, false
+        }
+    }
+    requested := current.running
     current.running = true
+    current.status = "backing_up"
     record_backup(h, current)
     sync.mutex_unlock(&h.gate)
     call := Backup_Call{host=h, person_id=id}
-    status, cursor := gitbackup.run(dir, id, backup_delta, &call)
-    current.status = "waiting" if call.busy else backup_status_text(status)
+    status: gitbackup.Status
+    cursor: i64
+    when #config(CONVERSATION_OFFLINE_TEST, false) {
+        offline_request :: proc(_: rawptr, _, _: string, _: []byte) -> gitbackup.Response { return {503, nil} }
+        status, cursor = gitbackup.run_with_transport(dir, id, backup_delta, &call, {offline_request, nil})
+        current.status = "offline" if status == .Remote_Error else backup_status_text(status)
+    } else {
+        status, cursor = gitbackup.run(dir, id, backup_delta, &call)
+        current.status = backup_status_text(status)
+    }
+    if call.busy do current.status = "waiting"
     if !call.busy do current.cursor = cursor
-    current.running = false
+    current.running = call.busy && requested
     sync.mutex_lock(&h.gate)
     record_backup(h, current)
     sync.mutex_unlock(&h.gate)
-    return status == .More
+    return status == .More && !call.busy, current.running
 }
 
 process_backup :: proc(h: ^Host) {
-    if #config(CONVERSATION_OFFLINE_TEST, false) {
-        // Offline builds can exercise configuration and status without Git I/O.
-        return
-    } else {
-        for {
-            defer free_all(context.temp_allocator)
-            sync.mutex_lock(&h.gate)
-            stopping := h.stopping
-            sync.mutex_unlock(&h.gate)
-            if stopping do return
-            root := fmt.tprintf("%s/people", h.directory)
-            keep_working := false
-            if directory_exists(root) {
-                directory, err := os.open(root)
-                if err == nil {
-                    entries, read_err := os.read_directory(directory, -1, context.temp_allocator)
-                    os.close(directory)
-                    if read_err == nil {
-                        for entry in entries {
-                            id := entry.name
-                            if entry.type != .Directory || !db.person_uuid_valid(id) do continue
-                            dir := person_dir(h.directory, id)
-                            if gitbackup.enabled(dir) && backup_person(h, dir, id) do keep_working = true
-                        }
+    for {
+        defer free_all(context.temp_allocator)
+        sync.mutex_lock(&h.gate)
+        stopping := h.stopping
+        sync.mutex_unlock(&h.gate)
+        if stopping do return
+        root := fmt.tprintf("%s/people", h.directory)
+        keep_working, retry_soon := false, false
+        if directory_exists(root) {
+            directory, err := os.open(root)
+            if err == nil {
+                entries, read_err := os.read_directory(directory, -1, context.temp_allocator)
+                os.close(directory)
+                if read_err == nil {
+                    for entry in entries {
+                        id := entry.name
+                        if entry.type != .Directory || !db.person_uuid_valid(id) do continue
+                        dir := person_dir(h.directory, id)
+                        if !gitbackup.enabled(dir) do continue
+                        more, pending := backup_person(h, dir, id)
+                        keep_working ||= more
+                        retry_soon ||= pending
                     }
                 }
             }
-            if !keep_working {
-                sync.sema_wait_with_timeout(&h.backup_wake, time.Minute)
-                for sync.sema_wait_with_timeout(&h.backup_wake, 0) {}
-            }
+        }
+        if !keep_working {
+            timeout := time.Second if retry_soon else time.Minute
+            sync.sema_wait_with_timeout(&h.backup_wake, timeout)
+            for sync.sema_wait_with_timeout(&h.backup_wake, 0) {}
         }
     }
 }
