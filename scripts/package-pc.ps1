@@ -16,6 +16,7 @@ if (Test-Path -LiteralPath $OutputPath) { throw "The ZIP output path already exi
 if (-not $SkipBuild) { & "$PSScriptRoot/build-pc.ps1" }
 
 $sourceFiles = [ordered]@{
+    'Conversation.exe' = Join-Path $build 'Conversation.exe'
     'conversationd.exe' = Join-Path $build 'conversationd.exe'
     'START.md' = Join-Path $root 'daemon/START.md'
     'Set-GitHubToken.ps1' = Join-Path $PSScriptRoot 'Set-GitHubToken.ps1'

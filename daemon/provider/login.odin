@@ -6,12 +6,35 @@ import "core:fmt"
 import "core:mem/virtual"
 import "core:net"
 import "core:strings"
+import "core:sync"
 import win "core:sys/windows"
 import "core:time"
 import "core:unicode/utf8"
 
 @(private)
 CALLBACK_PATH :: "/auth/callback"
+
+@(private)
+LOGIN_CANCELLED :: "ChatGPT sign-in was cancelled."
+
+@(private)
+login_gate: sync.Mutex
+
+@(private)
+login_active, login_cancelled: bool
+
+cancel_login :: proc() {
+    sync.mutex_lock(&login_gate)
+    if login_active do login_cancelled = true
+    sync.mutex_unlock(&login_gate)
+}
+
+@(private)
+sign_in_cancelled :: proc() -> bool {
+    sync.mutex_lock(&login_gate)
+    defer sync.mutex_unlock(&login_gate)
+    return login_cancelled
+}
 
 @(private)
 Form_Field :: struct { key, value: string }
@@ -170,8 +193,9 @@ await_callback :: proc(listener: net.TCP_Socket, host, state, selected_client: s
     started := time.tick_now()
     connections := 0
     for time.tick_since(started) < 5 * time.Minute && connections < 32 {
+        if sign_in_cancelled() do return "", "", LOGIN_CANCELLED
         poll := win.WSA_POLLFD{fd=win.SOCKET(listener), events=win.POLLRDNORM}
-        waiting := win.WSAPoll(&poll, 1, 1000)
+        waiting := win.WSAPoll(&poll, 1, 250)
         if waiting < 0 do return "", "", "ChatGPT sign-in callback listener failed."
         if waiting == 0 || poll.revents & win.POLLRDNORM == 0 do continue
         client_socket, _, accept_err := net.accept_tcp(listener)
@@ -188,6 +212,18 @@ await_callback :: proc(listener: net.TCP_Socket, host, state, selected_client: s
 }
 
 login :: proc(directory: string) -> (err: string) {
+    sync.mutex_lock(&login_gate)
+    if login_active {
+        sync.mutex_unlock(&login_gate)
+        return "ChatGPT sign-in is already in progress."
+    }
+    login_active, login_cancelled = true, false
+    sync.mutex_unlock(&login_gate)
+    defer {
+        sync.mutex_lock(&login_gate)
+        login_active, login_cancelled = false, false
+        sync.mutex_unlock(&login_gate)
+    }
     arena: virtual.Arena
     if virtual.arena_init_growing(&arena) != nil do return STORAGE_ERROR
     defer virtual.arena_destroy(&arena)
@@ -212,6 +248,7 @@ login :: proc(directory: string) -> (err: string) {
     }
 
     discovery, _, _, discovery_err := auth_object("/.well-known/openid-configuration", "")
+    if sign_in_cancelled() do return LOGIN_CANCELLED
     if discovery_err != "" do return discovery_err
     if text_field(discovery, "issuer") != ISSUER || text_field(discovery, "authorization_endpoint") != ISSUER + AUTHORIZE_PATH ||
        text_field(discovery, "token_endpoint") != ISSUER + TOKEN_PATH || text_field(discovery, "jwks_uri") != ISSUER + JWKS_PATH ||
@@ -244,11 +281,13 @@ login :: proc(directory: string) -> (err: string) {
         if account.email != "" do append(&fields, {"login_hint", account.email})
     }
     url := fmt.tprintf("%s%s?%s", ISSUER, AUTHORIZE_PATH, encode_form(..fields[:]))
+    if sign_in_cancelled() do return LOGIN_CANCELLED
     opened := win.ShellExecuteW(nil, win.utf8_to_wstring("open"), win.utf8_to_wstring(url), nil, nil, win.SW_SHOWNORMAL)
     if uintptr(opened) <= 32 do return "Could not open the default browser for ChatGPT sign-in."
     code, client, callback_err := await_callback(listener, host, state, selected_client)
     net.close(listener)
     listening = false
+    if sign_in_cancelled() do return LOGIN_CANCELLED
     if callback_err != "" do return callback_err
     if selected_client == "" {
         account.pending_client = client
@@ -258,8 +297,10 @@ login :: proc(directory: string) -> (err: string) {
         {"grant_type", "authorization_code"}, {"client_id", client}, {"code", code},
         {"code_verifier", verifier}, {"redirect_uri", redirect}, {"resource", RESOURCE},
     ))
+    if sign_in_cancelled() do return LOGIN_CANCELLED
     if token_err != "" do return token_err
     jwks, _, _, jwks_err := auth_object(JWKS_PATH, "")
+    if sign_in_cancelled() do return LOGIN_CANCELLED
     if jwks_err != "" do return jwks_err
     id_token := text_field(tokens, "id_token")
     claims, verified := verify_id_token(id_token, jwks, client, nonce, account.subject, time.to_unix_seconds(time.now()))

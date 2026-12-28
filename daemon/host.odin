@@ -23,12 +23,19 @@ Host :: struct {
     memory_error: string,
     clients, lookups: int,
     nonce_pruned: i64,
+    client_sockets: [4]Client_Socket,
     memory_wake, index_wake, backup_wake: sync.Sema,
     backup_results: map[string]Backup_Response,
     upload_manifest: Manifest_Cache,
     semantic: bool,
     index: rag.Index,
     request: session.Backend,
+    preferences: Preferences,
+}
+
+Client_Socket :: struct {
+    socket: net.TCP_Socket,
+    active: bool,
 }
 
 Call :: struct {
@@ -37,6 +44,7 @@ Call :: struct {
     auth: ws.Auth,
     disconnected, memory, streaming, retry: bool,
     final_delta: string,
+    preference: Model_Preference,
 }
 
 Request :: struct {
@@ -44,7 +52,7 @@ Request :: struct {
     after: i32,
     offset, size: i64,
     text, draft, attachments, base_draft, base_attachments: string,
-    image_mode, base_image_mode, compare_draft: bool,
+    image_mode, base_image_mode, compare_draft, refresh_models: bool,
 }
 
 // The streaming protocol reports only visible content. A saved receipt means
@@ -70,14 +78,15 @@ visible_delta :: proc(delta: string, data: rawptr) {
 
 chatgpt :: proc(instructions, input_json: string, on_delta: session.Emit, data: rawptr) -> (string, string) {
     c := cast(^Call)data
-    model := c.host.memory_model if c.memory else c.host.model
-    return provider.request(c.host.directory, model, instructions, input_json, on_delta, data)
+    selected := c.preference
+    return provider.request(c.host.directory, selected.model, instructions, input_json, on_delta, data, selected.effort, selected.fast)
 }
 
 unlocked_request :: proc(instructions, input_json: string, on_delta: session.Emit, data: rawptr) -> (string, string) {
     c := cast(^Call)data
     sync.mutex_unlock(&c.host.gate)
     defer sync.mutex_lock(&c.host.gate)
+    c.preference = request_preference(c.host, c.memory)
     c.streaming = true
     defer c.streaming = false
     return c.host.request(instructions, input_json, on_delta, data)
@@ -245,6 +254,7 @@ dispatch :: proc(c: ^Call, body: string) -> bool {
     h := c.host
     switch req.op {
     case "send", "retry": return turn(c, req)
+    case "settings_get", "settings_set": return dispatch_preferences(c, req.op, body, req.refresh_models)
     case "profile_status", "migration_begin", "migration_chunk", "migration_prepare", "migration_commit", "migration_abort",
          "person_activate", "profile_edit", "episode_children", "memories", "note", "draft_get", "draft_put", "asset_get",
          "asset_put", "backup_status", "backup_run":
@@ -276,13 +286,26 @@ dispatch :: proc(c: ^Call, body: string) -> bool {
     }
 }
 
-client :: proc(h: ^Host, socket: net.TCP_Socket) {
-    defer {
-        net.close(socket)
-        sync.mutex_lock(&h.gate)
-        h.clients -= 1
-        sync.mutex_unlock(&h.gate)
+close_client :: proc(h: ^Host, slot: int) {
+    sync.mutex_lock(&h.gate)
+    defer sync.mutex_unlock(&h.gate)
+    net.close(h.client_sockets[slot].socket)
+    h.client_sockets[slot] = {}
+    h.clients -= 1
+}
+
+interrupt_clients :: proc(h: ^Host) {
+    sync.mutex_lock(&h.gate)
+    defer sync.mutex_unlock(&h.gate)
+    h.stopping = true
+    for client in h.client_sockets {
+        if client.active do net.shutdown(client.socket, .Both)
     }
+}
+
+client :: proc(h: ^Host, slot: int) {
+    socket := h.client_sockets[slot].socket
+    defer close_client(h, slot)
     if net.set_option(socket, .Receive_Timeout, 5*time.Second) != nil ||
        net.set_option(socket, .Send_Timeout, 5*time.Second) != nil {
         return
@@ -308,15 +331,28 @@ listen :: proc(h: ^Host, listener: net.TCP_Socket) {
         socket, _, err := net.accept_tcp(listener, {no_delay=true})
         if err != nil do break
         sync.mutex_lock(&h.gate)
-        accept := h.clients < 4
-        if accept do h.clients += 1
+        slot := -1
+        stopping := h.stopping
+        if !stopping {
+            for &entry, i in h.client_sockets {
+                if entry.active do continue
+                entry = {socket, true}
+                slot = i
+                h.clients += 1
+                break
+            }
+        }
         sync.mutex_unlock(&h.gate)
-        if !accept { net.close(socket); continue }
-        thread.create_and_start_with_poly_data2(h, socket, client, self_cleanup=true)
+        if slot < 0 {
+            net.close(socket)
+            if stopping do break
+            continue
+        }
+        if thread.create_and_start_with_poly_data2(h, slot, client, self_cleanup=true) == nil do close_client(h, slot)
     }
+    interrupt_clients(h)
     for {
         sync.mutex_lock(&h.gate)
-        h.stopping = true
         idle := h.clients == 0
         sync.mutex_unlock(&h.gate)
         if idle do break

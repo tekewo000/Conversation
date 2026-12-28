@@ -120,8 +120,29 @@ request_json :: proc(t: ^testing.T) {
     testing.expectf(t, err == "" && ok && input_ok && len(input) == 1 && stream && !store,
                     "fixture request error=%q parsed=%v input=%v count=%d body=%q", err, ok, input_ok, len(input), body)
     testing.expect(t, text_field(object, "model") == "model\"slug" && text_field(object, "instructions") == "指示\nline")
+    testing.expect(t, text_field(object, "service_tier") == "default")
+    _, has_reasoning := object["reasoning"]
+    testing.expect(t, !has_reasoning)
+    configured, configured_err := response_body("model", "", `[{"role":"user","content":"text"}]`, "high", true)
+    configured_object, configured_ok := parse_object(configured)
+    testing.expect(t, configured_err == "" && configured_ok && text_field(configured_object, "service_tier") == "priority")
+    testing.expect(t, text_field(object_field(configured_object["reasoning"]), "effort") == "high")
     _, bad_err := response_body("valid", "", "[] {}")
     testing.expect(t, bad_err != "")
+}
+
+@(test)
+model_catalog :: proc(t: ^testing.T) {
+    models := parse_catalog(`{"models":[
+      {"slug":"hidden","display_name":"Hidden","visibility":"hidden"},
+      {"slug":"fast","display_name":"Fast","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"low"}],"service_tiers":[{"id":"default"},{"id":"priority"}]},
+      {"slug":"standard","display_name":"Standard","visibility":"list","service_tiers":[],"additional_speed_tiers":["fast"]},
+      {"slug":"legacy","display_name":"Legacy","visibility":"list","additional_speed_tiers":["fast"]}
+    ]}`)
+    assert(len(models) == 3)
+    testing.expect(t, models[0].id == "fast" && models[0].fast && len(models[0].efforts) == 2 && models[0].efforts[1] == "high")
+    testing.expect(t, models[1].id == "standard" && !models[1].fast && len(models[1].efforts) == 0)
+    testing.expect(t, models[2].id == "legacy" && models[2].fast)
 }
 
 @(private)

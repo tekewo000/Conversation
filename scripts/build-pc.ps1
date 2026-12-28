@@ -16,10 +16,22 @@ foreach ($name in @('ruri-q8.onnx', 'tokenizer.model', 'onnxruntime.dll')) {
 }
 $flags = @('-define:CONVERSATION_PC_CIPHER=true','-define:CONVERSATION_ENCRYPTION_REQUIRED=true')
 $name = 'conversationd.exe'
+$desktop = 'Conversation.exe'
 if ($OfflineTest) {
     $flags += '-define:CONVERSATION_OFFLINE_TEST=true'
     $name = 'conversationd-offline.exe'
+    $desktop = 'Conversation-offline.exe'
 }
-& $odin build "$root/daemon" -o:speed -vet -strict-style @flags "-out:$out/$name"
+$resource = Join-Path $out "$name.res"
+Push-Location "$root/daemon/desktop"
+try {
+    & llvm-rc /FO $resource app.rc
+    if ($LASTEXITCODE) { throw 'Windows icon and manifest build failed.' }
+} finally { Pop-Location }
+& $odin build "$root/daemon" -o:speed -vet -strict-style @flags "-resource:$resource" '-extra-linker-flags:/MANIFEST:NO' "-out:$out/$name"
 if ($LASTEXITCODE) { throw 'PC host build failed.' }
-Write-Host "Built $out/$name"
+# Keep the console entry point for scripts and the same code without a
+# console for double-clicks. No launcher process or runtime is required.
+& llvm-objcopy --subsystem=windows "$out/$name" "$out/$desktop"
+if ($LASTEXITCODE) { throw 'Windows GUI executable build failed.' }
+Write-Host "Built $out/$name and $out/$desktop"

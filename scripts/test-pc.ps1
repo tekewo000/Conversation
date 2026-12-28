@@ -14,7 +14,7 @@ if (!$SkipUnit) {
     try {
         $env:CONVERSATION_RAG_TEST_ASSETS = "$build/assets"
         & "$PSScriptRoot/setup-sqlite.ps1"
-        foreach ($package in @('daemon/provider','daemon/session','daemon/rag','daemon/gitbackup','daemon')) {
+        foreach ($package in @('daemon/provider','daemon/session','daemon/rag','daemon/gitbackup','daemon/updater','daemon')) {
             $name = Split-Path $package -Leaf
             $flags = @('-define:ODIN_TEST_THREADS=1','-o:speed','-vet','-strict-style')
             if ($package -eq 'daemon') { $flags += @('-define:CONVERSATION_PC_CIPHER=true','-define:CONVERSATION_ENCRYPTION_REQUIRED=true') }

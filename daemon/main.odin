@@ -4,6 +4,7 @@ import db "../core"
 import "gitbackup"
 import "provider"
 import "rag"
+import "updater"
 import "core:crypto"
 import "core:encoding/uuid"
 import "core:fmt"
@@ -16,7 +17,7 @@ import win "core:sys/windows"
 #assert(#config(CONVERSATION_PC_CIPHER, false) && #config(CONVERSATION_ENCRYPTION_REQUIRED, false),
         "Build the PC host with scripts/build-pc.ps1 so encrypted storage is required.")
 
-USAGE :: "conversationd --login | --pair | --github-token PERSON_ID | --serve --model MODEL [--person PERSON_ID] [--memory-model MODEL] [--listen 127.0.0.1:48650] [--assets DIR] [--data DIR]"
+USAGE :: "conversationd [--gui | --tray | --login | --pair | --github-token PERSON_ID | --serve] [--model MODEL] [--memory-model MODEL] [--person PERSON_ID] [--listen IP:PORT] [--assets DIR] [--data DIR]"
 
 allowed_endpoint :: proc(value: string) -> (net.Endpoint, bool) {
     endpoint, ok := net.parse_endpoint(value)
@@ -25,26 +26,19 @@ allowed_endpoint :: proc(value: string) -> (net.Endpoint, bool) {
     return endpoint, ok && ip4 && (ip == net.IP4_Loopback || (ip[0] == 100 && ip[1] >= 64 && ip[1] <= 127))
 }
 
-pair :: proc(path: string) -> string {
-    if !os.exists(path) {
-        context.random_generator = crypto.random_generator()
-        token := uuid.to_string(uuid.generate_v4())
-        defer delete(token)
-        if !store_secret(path, transmute([]byte)token) do return "Unable to save device token."
-    }
-    token := load_secret(path)
+ensure_token :: proc(path: string) -> bool {
+    if os.exists(path) do return true
+    context.random_generator = crypto.random_generator()
+    token := uuid.to_string(uuid.generate_v4())
     defer delete(token)
-    if len(token) != 36 do return "Unable to read device token."
-    defer crypto.zero_explicit(raw_data(token), len(token))
-    // Only this explicit command prints the secret. Serve logs never contain it.
-    fmt.println(string(token))
-    return ""
+    return write_atomic(path, transmute([]byte)token, true)
 }
 
 run :: proc(args: []string) -> string {
     if len(args) < 1 do return USAGE
     mode := args[0]
-    if mode != "--login" && mode != "--pair" && mode != "--serve" && mode != "--github-token" do return USAGE
+    gui := mode == "--gui" || mode == "--tray"
+    if !gui && mode != "--login" && mode != "--pair" && mode != "--serve" && mode != "--github-token" do return USAGE
     directory, model, memory_model, assets, person := "", "", "", "", ""
     start := 1
     if mode == "--github-token" {
@@ -53,7 +47,7 @@ run :: proc(args: []string) -> string {
         start = 2
     }
     if (len(args)-start)%2 != 0 do return USAGE
-    address := "127.0.0.1:48650"
+    address := ""
     for i := start; i < len(args); i += 2 {
         value := args[i+1]
         if value == "" || strings.has_prefix(value, "--") do return USAGE
@@ -64,7 +58,7 @@ run :: proc(args: []string) -> string {
         case "--assets": assets = value
         case "--listen": address = value
         case "--person":
-            if mode != "--serve" || !db.person_uuid_valid(value) do return USAGE
+            if (mode != "--serve" && !gui) || !db.person_uuid_valid(value) do return USAGE
             person = value
         case: return USAGE
         }
@@ -76,15 +70,16 @@ run :: proc(args: []string) -> string {
     }
     dir := strings.clone(directory)
     defer delete(dir)
-    endpoint, valid := allowed_endpoint(address)
+    endpoint, valid := allowed_endpoint(address if address != "" else "127.0.0.1:48650")
     if !valid do return "Choose a loopback or Tailscale IPv4 address and port."
-    if mode == "--serve" && model == "" do return USAGE
     if !os.exists(dir) && os.mkdir_all(dir) != nil do return "Cannot create data directory."
     lock := lock_directory(dir)
-    if lock == win.INVALID_HANDLE_VALUE do return "Data directory is locked or not writable."
+    if lock == win.INVALID_HANDLE_VALUE {
+        if gui && activate_existing_window() do return ""
+        return "Data directory is locked or not writable."
+    }
     defer win.CloseHandle(lock)
     token_path := fmt.tprintf("%s/device.dpapi", dir)
-    if mode == "--pair" do return pair(token_path)
     if mode == "--login" do return provider.login(dir)
     if mode == "--github-token" {
         if _, ok := receipt(fmt.tprintf("%s/migration.dpapi", person_dir(dir, person))); !ok {
@@ -92,10 +87,12 @@ run :: proc(args: []string) -> string {
         }
         return configure_github_token(dir, person)
     }
+    if (gui || mode == "--pair") && !ensure_token(token_path) do return "Unable to save device token."
     token := load_secret(token_path)
     defer delete(token)
     if len(token) != 36 do return "Run --pair to get the device token first."
     defer crypto.zero_explicit(raw_data(token), len(token))
+    if mode == "--pair" { fmt.println(string(token)); return "" }
     host := Host{
         directory=dir, model=model, memory_model=memory_model if memory_model != "" else model,
         token=string(token), request=chatgpt,
@@ -104,20 +101,29 @@ run :: proc(args: []string) -> string {
     defer {
         for id in host.backup_results do delete(id)
         delete(host.backup_results)
-        delete(host.person_id)
         clear_manifest_cache(&host.upload_manifest)
     }
     when #config(CONVERSATION_OFFLINE_TEST, false) {
-        if endpoint.address.(net.IP4_Address) != net.IP4_Loopback || model != "offline-test" {
+        if endpoint.address.(net.IP4_Address) != net.IP4_Loopback || (!gui && model != "offline-test") {
             return "Offline test build requires loopback and --model offline-test."
         }
         host.request = offline_request
     } else {
-        if !provider.ready(dir) do return "Run --login to connect ChatGPT first."
+        if !gui && !provider.ready(dir) do return "Run --login to connect ChatGPT first."
     }
+    if err := initialize_preferences(&host); err != "" do return err
+    defer close_preferences(&host)
+    if gui do return run_desktop(&host, mode == "--tray", address, person, assets)
+    if model == "" && !has_saved_settings(&host) do return "Select models in Conversation or pass --model MODEL."
+    return serve_host(&host, endpoint, person, assets, nil)
+}
+
+serve_host :: proc(host: ^Host, endpoint: net.Endpoint, person, asset_directory: string, ui: ^Desktop_State) -> string {
+    dir := host.directory
+    assets := asset_directory
     listener, err := net.listen_tcp(endpoint)
     if err != nil do return "Cannot bind listening socket."
-    defer net.close(listener)
+    defer release_listener(ui, listener)
     selected := fmt.tprintf("%s/%s", dir, SELECTED_FILE)
     if person == "" && os.exists(selected) {
         saved := load_secret(selected)
@@ -127,10 +133,15 @@ run :: proc(args: []string) -> string {
     } else {
         host.person_id = strings.clone(person)
     }
+    defer {
+        delete(host.person_id)
+        host.person_id = ""
+        host.storage_ready = false
+    }
     if host.person_id != "" {
         if _, ok := receipt(fmt.tprintf("%s/migration.dpapi", person_dir(dir, host.person_id))); !ok do return "The selected person has not completed migration."
     }
-    host.storage_ready = open_host_storage(&host, host.person_id)
+    host.storage_ready = open_host_storage(host, host.person_id)
     if !host.storage_ready do return "Cannot open encrypted conversation database. Check the Windows account and data key."
     defer db.conversation_close()
     if person != "" && !write_atomic(selected, transmute([]byte)person, true, true) {
@@ -148,8 +159,12 @@ run :: proc(args: []string) -> string {
     if bind_err != nil do return "Cannot read listening port."
     host.endpoint = net.endpoint_to_string(bound, context.allocator)
     defer delete(host.endpoint)
-    fmt.printf("conversationd ready port=%d semantic=%t\n", bound.port, host.semantic)
-    listen(&host, listener)
+    if ui == nil {
+        fmt.printf("conversationd ready port=%d semantic=%t\n", bound.port, host.semantic)
+    } else if failure := publish_listener(ui, listener, bound); failure != "" {
+        return failure
+    }
+    listen(host, listener)
     return "Listener stopped."
 }
 
@@ -169,9 +184,33 @@ configure_github_token :: proc(dir, person: string) -> string {
 }
 
 main :: proc() {
+    if len(os.args) == 2 && os.args[1] == "--pc-version" {
+        fmt.println(updater.version())
+        return
+    }
+    when !#config(CONVERSATION_OFFLINE_TEST, false) {
+        if len(os.args) == 2 && os.args[1] == "--pc-update-key" {
+            fmt.println(strings.trim_space(#load("updater/public_key.hex", string)))
+            return
+        }
+    }
+    // Velopack invokes the entry point during install/update/uninstall. These
+    // short-lived hooks must not open the GUI or acquire the data directory.
+    if len(os.args) > 1 {
+        switch os.args[1] {
+        case "--veloapp-install", "--veloapp-updated", "--veloapp-obsolete", "--veloapp-uninstall":
+            return
+        }
+    }
     if len(os.args) == 2 && os.args[1] == "--help" { fmt.println(USAGE); return }
-    if err := run(os.args[1:]); err != "" {
-        fmt.eprintln(err)
+    args := os.args[1:]
+    if len(args) == 0 do args = []string{"--gui"}
+    if err := run(args); err != "" {
+        if args[0] == "--gui" || args[0] == "--tray" {
+            win.MessageBoxW(nil, win.utf8_to_wstring(err), win.utf8_to_wstring("Conversation"), win.MB_ICONERROR)
+        } else {
+            fmt.eprintln(err)
+        }
         os.exit(1)
     }
 }

@@ -228,7 +228,7 @@ finish_stream :: proc(stream: ^Response_Stream, allocator: mem.Allocator) -> (an
 }
 
 @(private)
-response_body :: proc(model, instructions, input_json: string) -> (string, string) {
+response_body :: proc(model, instructions, input_json: string, effort := "", fast := false) -> (string, string) {
     trimmed_input := strings.trim_space(input_json)
     if model == "" || len(model) > 512 || !utf8.valid_string(model) do return "", "Choose a valid ChatGPT model."
     if len(instructions) + len(trimmed_input) > SEND_LIMIT do return "", "ChatGPT input is too large."
@@ -239,15 +239,23 @@ response_body :: proc(model, instructions, input_json: string) -> (string, strin
     model_json, model_err := json.marshal(model, allocator=context.temp_allocator)
     instructions_json, instructions_err := json.marshal(instructions, allocator=context.temp_allocator)
     if model_err != nil || instructions_err != nil do return "", "Could not encode the ChatGPT request."
-    body := fmt.tprintf("%s\"model\":%s,\"instructions\":%s,\"input\":%s,\"stream\":true,\"store\":false,\"service_tier\":\"default\"}",
-                        "{", string(model_json), string(instructions_json), trimmed_input)
+    reasoning: string
+    if effort != "" {
+        if !catalog_text_valid(effort, 128) do return "", "Choose a valid ChatGPT reasoning effort."
+        effort_json, effort_err := json.marshal(effort, allocator=context.temp_allocator)
+        if effort_err != nil do return "", "Could not encode the ChatGPT request."
+        reasoning = fmt.tprintf(",\"reasoning\":%s\"effort\":%s}", "{", string(effort_json))
+    }
+    tier := "priority" if fast else "default"
+    body := fmt.tprintf("%s\"model\":%s,\"instructions\":%s,\"input\":%s,\"stream\":true,\"store\":false,\"service_tier\":\"%s\"%s}",
+                         "{", string(model_json), string(instructions_json), trimmed_input, tier, reasoning)
     if len(body) > SEND_LIMIT do return "", "ChatGPT input is too large."
     return body, ""
 }
 
 // on_delta runs on the calling thread. Each delta is borrowed for that call.
 // On success the caller owns the answer. Failures return a static error string.
-request :: proc(directory, model, instructions, input_json: string, on_delta: Delta_Proc, data: rawptr) -> (answer, error_message: string) {
+request :: proc(directory, model, instructions, input_json: string, on_delta: Delta_Proc, data: rawptr, effort := "", fast := false) -> (answer, error_message: string) {
     caller_allocator := context.allocator
     caller_temp := context.temp_allocator
     arena, event_arena: virtual.Arena
@@ -256,7 +264,7 @@ request :: proc(directory, model, instructions, input_json: string, on_delta: De
     if virtual.arena_init_growing(&event_arena) != nil do return "", BAD_STREAM
     defer virtual.arena_destroy(&event_arena)
     context.temp_allocator = virtual.arena_allocator(&arena)
-    body, body_err := response_body(model, instructions, input_json)
+    body, body_err := response_body(model, instructions, input_json, effort, fast)
     if body_err != "" do return "", body_err
     token, access_err := access_token(directory)
     if access_err != "" do return "", access_err

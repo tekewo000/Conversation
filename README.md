@@ -4,6 +4,14 @@ AndroidでAIの友達と会話し、出来事・好み・約束を自動で記�
 Odinが会話・記憶・SQLiteを管理し、Jetpack ComposeとMaterial 3で画面を描画します。
 チャットにはChatGPTのサブスク認証、OpenAI API、OpenAI互換APIを利用できます。
 
+## Windows 版の更新
+
+Windows x64 では [PC 版のリリース](https://github.com/tekewo000/Conversation/releases)から `pc-v` で始まる版の Setup.exe を一度インストールします。以降は PC の画面かタスクトレイで更新を確認できます。再起動は「更新して再起動」を選んだときに行います。[配布と更新の詳細](docs/pc-update-release.md)
+
+## Windows の設定画面とスマホからの変更
+
+PC の `Conversation.exe` を開くと、返信と記憶整理のモデル、推論強度（Effort）、Fast をそれぞれ設定できます。閉じる操作でタスクトレイに格納します。スマホからの変更には「PC のモデルと応答」がある Android 版が必要です。Android 0.12.0 では PC 側の画面で設定してください。[起動方法と設定の保存](daemon/START.md)
+
 ## 0.12.0　Windows PC への引き継ぎ
 
 Android の「管理」→「設定」→「PC 接続」から、人物ごとに会話・記憶・添付・下書き・GitHub の保存先と進捗を Windows へ移せます。PC で照合と確定が終わると、その人物の新しい会話、記憶整理、検索、バックアップは PC が担当します。スマホには移行時の原本を残します。移行していない人物は端末内で利用できます。

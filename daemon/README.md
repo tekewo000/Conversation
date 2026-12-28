@@ -4,6 +4,10 @@ Windows x64 向け。Odin のホストが、[会話と記憶](session/README.md)
 
 Android の「PC 接続」で接続し、人物ごとに「この人物を PC に引き継ぐ」を実行する。引き継いだ人物を Android で選ぶと、会話、記憶、人物設定、下書きと添付を PC から読み書きする。複数の人物を同じ PC へ移す場合は、それぞれの人物で引き継ぎを実行する。
 
+## 配布と更新
+
+別の PC に初めて導入するときは Setup.exe を使用します。インストール版の GUI は起動時と8時間ごとに PC 版の更新を確認します。タスクトレイからも確認と適用が可能です。[PC 版のビルド、更新試験、公開の手順](../docs/pc-update-release.md)
+
 ## Windows での準備
 
 リポジトリのルートから PowerShell で実行する。Odin は既存の `.tools/odin/dist/odin.exe` か PATH 上のものを使う。LLVM の clang と llvm-lib が必要。初回は [SQLite3 Multiple Ciphers のリリース](https://github.com/utelle/SQLite3MultipleCiphers/releases/tag/v2.8.0)、ONNX Runtime、日本語モデルと語彙を取得し、固定した SHA-256 と照合する。
@@ -22,7 +26,9 @@ $hostExe = (Resolve-Path ./build/pc/conversationd.exe).Path
 
 ## 起動
 
-モデル ID は現在のアカウントで利用できるものを指定する。記憶整理に別のモデルを使う場合は `--memory-model` を追加する。
+通常は `build/pc/Conversation.exe` を開く。[画面の操作手順](START.md)に従いログイン、モデル選択、保存、ホスト起動を行う。トレイに格納して開始するには `Conversation.exe --tray` を使う。初回など起動準備が整っていない場合は設定画面を開く。どちらも同じ Odin アプリで、`conversationd.exe` は出力をコンソールから読めるビルド。両方を同時に起動する必要はない。
+
+以下はコンソールからの起動方法。モデル設定が未保存の場合は現在のアカウントで利用できるモデル ID を指定する。記憶整理に別のモデルを使う場合は `--memory-model` を追加する。設定を画面から保存した後は保存した設定が優先され、モデル指定を省略できる。
 
 ```powershell
 $model = Read-Host '会話用のモデルID'
@@ -39,7 +45,13 @@ if (!$ip) { throw 'Tailscale IPv4 がありません' }
 
 Android には `<PCのTailscale IPv4>:48650` を入力する。WebSocket のパスは `/v1`。通信は Tailscale の認可済み端末間で行い、外部へのポート転送は設定しない。Android と PC は端末トークンによる HMAC-SHA256 を相互に検証する。証明には接続先の IPv4 とポート、時刻付きの一回限りの値を含める。両端末の時計は時刻同期を有効にする。
 
-ホストはフォアグラウンドで動作する。停止は Ctrl+C。履歴 DB に未処理の記憶整理があれば次回起動時に再開する。実行中の返信が中断された場合は履歴確認後に `retry` で再開する。ベクトル索引はメモリ内で再構築し、準備中やモデルがない間は全文検索を使う。モデル類は EXE 隣の `assets` から読み込む。`--assets DIR` の指定先には実行 DLL も含まれるため信頼するディレクトリを指定する。
+コンソールで起動したホストは Ctrl+C、GUI ではトレイの「終了」で停止する。履歴 DB に未処理の記憶整理があれば次回起動時に再開する。実行中の返信が中断された場合は履歴確認後に `retry` で再開する。ベクトル索引はメモリ内で再構築し、準備中やモデルがない間は全文検索を使う。モデル類は EXE 隣の `assets` から読み込む。`--assets DIR` の指定先には実行 DLL も含まれるため信頼するディレクトリを指定する。
+
+## ホスト全体のモデル設定
+
+PC と Android の画面は、データディレクトリの `model-settings.json` をホスト経由で共有する。返信と記憶整理はモデル ID、Effort、Fast を別々に保持する。推論開始時にその用途の値をコピーし、処理中の変更は次のリクエストから使う。Effort が空なら reasoning の指定を省略し、Fast が有効なら `service_tier` に `priority` を指定する。GUI の最後の待受先は `listen-address.txt` に保存する。
+
+相互認証済みの端末は人物を移行する前でも `settings_get` と `settings_set` を使える。定期確認ではキャッシュしたモデル一覧を返し、手動更新では `refresh_models: true` を指定する。保存には読み取り時の `revision` と `reply_model`、`reply_effort`、`reply_fast`、`memory_model`、`memory_effort`、`memory_fast` をすべて送る。先に別端末から保存された場合は `settings_conflict` を返して既存設定を保つ。
 
 最後に Android で選んだ PC 上の人物を再起動時に開く。起動時に指定する場合は `--serve --model MODEL --person <人物ID>` を使用する。返信、記憶整理または索引処理中に別の人物へ切り替える場合は処理が終わってから再試行する。
 
