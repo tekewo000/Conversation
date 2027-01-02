@@ -77,6 +77,7 @@ public final class ChatSessionTest {
         budgetedDialogueKeepsStateAndEvidence();
         trimmingDoesNotShiftMediaOrDropQuoteText();
         compactInstructionsFollowTheActualDialogue();
+        blockSlidingRetainsSixtyMessagesAndStabilizesPrefix();
         internalLabelsNeverReachReplyText();
         Store continuing = new Store() {
             @Override public JSONObject pending() throws Exception {
@@ -91,7 +92,9 @@ public final class ChatSessionTest {
         continuing.add("assistant", "まだ決めていないね");
         for (int i = 0; i < 10; i++) { continuing.add("user", "別の話題"); continuing.add("assistant", "雑談"); }
         replyAndOrganize(new ChatSession(continuing),"二つ目にしよう", true, (instructions, input, delta) -> {
-            JSONObject data = new JSONObject(input.getJSONObject(0).getString("content").replaceFirst("^[^\\n]*\\n", ""));
+            JSONObject data = instructions.equals(ChatSession.EXTRACT)
+                    ? new JSONObject(input.getJSONObject(0).getString("content"))
+                    : dynamicReference(input);
             assert data.getJSONObject("continuity").getJSONArray("threads").getJSONObject(0).getString("text").contains("金沢");
             if (instructions.equals(ChatSession.EXTRACT)) {
                 assert data.getJSONArray("evidence").length() == 14;
@@ -127,7 +130,7 @@ public final class ChatSessionTest {
                 assert data.getJSONObject("job").getJSONArray("messages").getJSONObject(1).getLong("id") == 2;
                 return "{\"memories\":[]}";
             }
-            assert new JSONObject(input.getJSONObject(0).getString("content").split("\\n", 2)[1]).getJSONArray("history").getJSONObject(0).getBoolean("truncated");
+            assert dynamicReference(input).getJSONArray("history").getJSONObject(0).getBoolean("truncated");
             assert !input.getJSONObject(input.length() - 1).getString("content").contains("[原文の一部");
             return "返答";
         }, new Listener());
@@ -219,9 +222,9 @@ public final class ChatSessionTest {
                 assert instructions.contains(profile) && !instructions.contains(otherProfile);
                 assert instructions.contains("新しい明示的な発言") && instructions.contains("更新済みの記憶を優先");
                 assert !instructions.startsWith("あなたはユーザーと継続して会話する親しい友達です。");
-                assert input.length() == 2; // Reference data plus this real user message only.
-                assert input.getJSONObject(1).getString("content").endsWith("無関係な新しい話題");
-                assert new JSONObject(input.getJSONObject(0).getString("content").split("\\n", 2)[1]).getJSONArray("memories").length() == 0;
+                assert input.length() == 3; // Static profile, dynamic reference, plus this real user message only.
+                assert input.getJSONObject(2).getString("content").endsWith("無関係な新しい話題");
+                assert dynamicReference(input).getJSONArray("memories").length() == 0;
                 return "人物に沿った返答";
             }, new Listener());
             assert selected.applied == 1;
@@ -309,14 +312,14 @@ public final class ChatSessionTest {
         store.add("user", "雨が降り始め、二人は軒下にいる");
         store.add("user", "次は少し静かな雰囲気で");
         session.reply("雨宿りしようか", true, (instructions, input, delta) -> {
-            JSONObject reference = new JSONObject(input.getJSONObject(0).getString("content").split("\\n", 2)[1]);
+            JSONObject reference = dynamicReference(input);
             assert instructions.contains("context_notes") && instructions.contains("scene") && instructions.contains("meta");
             JSONArray notes = reference.getJSONArray("context_notes");
             assert notes.length() == 2 && notes.getJSONObject(0).getString("kind").equals("scene");
             assert notes.getJSONObject(1).getString("kind").equals("meta");
             assert notes.getJSONObject(0).getString("text").contains("軒下");
-            assert input.length() == 2 && input.getJSONObject(1).getString("content").equals("雨宿りしようか") : "Scene/meta notes are reference context, not spoken user turns";
-            assert reference.getJSONArray("history").getJSONObject(0).getInt("input_index") == 1;
+            assert input.length() == 3 && input.getJSONObject(2).getString("content").equals("雨宿りしようか") : "Scene/meta notes are reference context, not spoken user turns";
+            assert reference.getJSONArray("history").getJSONObject(0).getInt("input_index") == 2;
             assert reference.getJSONArray("history").getJSONObject(0).getLong("id") == 3;
             return "うん、ここで待とう。";
         }, new Listener());
@@ -356,11 +359,13 @@ public final class ChatSessionTest {
         store.add("user", "（会社の同期）");
         String current = "（心情）本当はまだ迷ってる。";
         new ChatSession(store).reply(current, true, (instructions, input, delta) -> {
-            JSONObject ref = new JSONObject(input.getJSONObject(0).getString("content").substring(ChatSession.REFERENCE_HEADER.length()));
+            JSONObject staticRef = staticReference(input);
+            JSONObject ref = dynamicReference(input);
             String payload = instructions + input;
             int bytes = payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
             System.out.println("Long dialogue fixture (instructions + input JSON): " + bytes + " bytes");
-            assert bytes < 10000;
+            assert bytes <= ChatSession.HISTORY_BYTES + 24 * 1024;
+            assert staticRef.toString().contains("一人称は僕");
             assert payload.contains("一人称は僕") && payload.contains("まだ慎重") && payload.contains("ほっとした");
             assert payload.contains("秘密にしてほしい") && payload.contains("京都じゃなくて金沢だよ");
             assert payload.contains("現在は駅の改札前") && instructions.contains("（心情）");
@@ -372,7 +377,8 @@ public final class ChatSessionTest {
             int lastId = 0;
             for (int i = 0; i < history.length(); i++) {
                 JSONObject row = history.getJSONObject(i);
-                assert row.getInt("input_index") == i + 1 && row.getInt("id") > lastId;
+                int expectedIndex = (i == history.length() - 1) ? input.length() - 1 : i + 1;
+                assert row.getInt("input_index") == expectedIndex && row.getInt("id") > lastId;
                 lastId = row.getInt("id");
             }
             return reply("待ってるよ");
@@ -412,10 +418,9 @@ public final class ChatSessionTest {
         store.add("user", "約束のこと");
         store.add("assistant", "うん");
         new ChatSession(store).reply("教えて", true, (instructions, input, delta) -> {
-            assert !instructions.contains("（会社の同期）");
             assert input.getJSONObject(1).getString("content").contains("過去の添付");
             assert !input.toString().contains("attachment:");
-            JSONObject ref = new JSONObject(input.getJSONObject(0).getString("content").substring(ChatSession.REFERENCE_HEADER.length()));
+            JSONObject ref = dynamicReference(input);
             assert ref.getJSONArray("quotes").getJSONObject(0).getString("content").endsWith("これが約束だよ");
             return reply("話すね");
         }, new Listener());
@@ -432,20 +437,23 @@ public final class ChatSessionTest {
             }
         };
         ChatSession session = new ChatSession(store);
+        final String[] firstInstructions = {null};
         session.reply("おはよう", true, (instructions, input, delta) -> {
-            assert !instructions.contains("（指示）") && !instructions.contains("context_notes") && !instructions.contains("quotes");
+            firstInstructions[0] = instructions;
             assert instructions.contains("reported_handover") && instructions.contains("through_id");
             assert instructions.contains("trust") && instructions.contains("openness") && instructions.contains("<assistant_state>");
-            assert instructions.getBytes(java.nio.charset.StandardCharsets.UTF_8).length < 2400;
+            assert instructions.contains("（指示）") && instructions.contains("context_notes") && instructions.contains("quotes");
+            assert instructions.getBytes(java.nio.charset.StandardCharsets.UTF_8).length < 4000;
             return reply("おはよう");
         }, new Listener());
         String spoken = "長文の末尾にある補足です。\n(指示)少し静かに";
         session.reply(spoken, true, (instructions, input, delta) -> {
-            assert instructions.contains("（指示）") : "Check the complete input even if the stored excerpt ends early";
+            assert instructions.equals(firstInstructions[0]) : "Reply instructions must stay identical across turns for prompt caching";
             assert input.getJSONObject(input.length() - 1).getString("content").equals(spoken);
             return reply("うん");
         }, new Listener());
         session.reply("それで？", true, (instructions, input, delta) -> {
+            assert instructions.equals(firstInstructions[0]);
             assert instructions.contains("（心情）") : "Keep speaker attribution for earlier dialogue on a follow-up";
             assert instructions.contains("最新の入力分だけ") : "Old directions must not be replayed";
             assert instructions.contains("今の話者") && instructions.contains("場面・動作は引き継ぎ");
@@ -461,14 +469,73 @@ public final class ChatSessionTest {
         assert store.applied == 1;
     }
 
+    private static void blockSlidingRetainsSixtyMessagesAndStabilizesPrefix() throws Exception {
+        final boolean[] includeOldHit = {false};
+        Store store = new Store() {
+            @Override public JSONObject context(String query) throws Exception {
+                JSONObject snapshot = super.context(query);
+                JSONArray all = snapshot.getJSONArray("messages");
+                JSONArray window = new JSONArray();
+                long anchor = ChatSession.blockAnchorId(all.length());
+                if (includeOldHit[0] && anchor > 1) window.put(all.getJSONObject(0));
+                for (int i = (int) anchor - 1; i < all.length(); i++) window.put(all.getJSONObject(i));
+                snapshot.put("messages", window);
+                if (includeOldHit[0]) {
+                    snapshot.getJSONArray("memories").put(new JSONObject().put("text", "青い本の記憶").put("source_ids", new JSONArray().put(1)));
+                }
+                return snapshot;
+            }
+        };
+        store.add("user", "山梨の図書館で青い本を読んだ");
+        store.add("assistant", "青い本、覚えておくね");
+        for (int i = 3; i <= 80; i++) store.add(i % 2 == 1 ? "user" : "assistant", "会話ターン" + i);
+        ChatSession session = new ChatSession(store);
+        final JSONArray[] firstInput = {null};
+        final String[] firstInstructions = {null};
+        session.reply("81番目の質問", true, (instructions, input, delta) -> {
+            firstInstructions[0] = instructions;
+            firstInput[0] = new JSONArray(input.toString());
+            assert input.length() == 63 : "static + 60 prior + dynamic + current, got " + input.length();
+            JSONArray hist = dynamicReference(input).getJSONArray("history");
+            assert hist.length() == 61;
+            assert hist.getJSONObject(0).getLong("id") == 21;
+            assert hist.getJSONObject(60).getLong("id") == 81 && hist.getJSONObject(60).getInt("input_index") == 62;
+            return reply("82番目の返答");
+        }, new Listener());
+        includeOldHit[0] = true;
+        session.reply("図書館の青い本って覚えてる？", true, (instructions, input, delta) -> {
+            assert instructions.equals(firstInstructions[0]);
+            assert input.length() == 65 : "Prefix stays anchored at 21 across turns in the same block";
+            for (int i = 0; i <= 60; i++) {
+                assert input.getJSONObject(i).toString().equals(firstInput[0].getJSONObject(i).toString())
+                        : "Cached prefix diverged at index " + i;
+            }
+            assert input.getJSONObject(61).getString("content").equals("81番目の質問");
+            assert input.getJSONObject(62).getString("content").equals("82番目の返答");
+            JSONArray evidence = dynamicReference(input).getJSONArray("evidence");
+            assert evidence.length() == 1 && evidence.getJSONObject(0).getLong("id") == 1
+                    && evidence.getJSONObject(0).getString("content").contains("山梨の図書館");
+            return reply("覚えてるよ");
+        }, new Listener());
+        includeOldHit[0] = false;
+        for (int i = 85; i <= 100; i++) store.add(i % 2 == 1 ? "user" : "assistant", "続きの雑談" + i);
+        session.reply("101番目の質問", true, (instructions, input, delta) -> {
+            assert input.length() == 63 : "Anchor slides by 20 messages at block boundary";
+            JSONArray hist = dynamicReference(input).getJSONArray("history");
+            assert hist.getJSONObject(0).getLong("id") == 41;
+            assert hist.getJSONObject(60).getLong("id") == 101;
+            return reply("了解");
+        }, new Listener());
+    }
+
     static void inlineDialogueReachesTheModelAsOneTurnWithNotationGuidance() throws Exception {
         Store store = new Store();
         ChatSession session = new ChatSession(store);
         String text = "（会社の同期）\nおはよう\n（眠たそう）\n（心情）本当は少し緊張している\n（指示）やさしく声をかける";
         Listener listener = new Listener();
         session.reply(text, true, (instructions, input, delta) -> {
-            assert input.length() == 2 && input.getJSONObject(1).getString("role").equals("user");
-            assert input.getJSONObject(1).getString("content").equals(text);
+            assert input.length() == 3 && input.getJSONObject(2).getString("role").equals("user");
+            assert input.getJSONObject(2).getString("content").equals(text);
             assert instructions.contains("（会社の同期）") && instructions.contains("（眠たそう）")
                     && instructions.contains("（指示）") && instructions.contains("（心情）")
                     : "The model needs guidance for speaker changes, free directions and the two labels";
@@ -645,7 +712,7 @@ public final class ChatSessionTest {
         assert store.roles.size() == 2 && context.toString().contains("attachment:");
         store.add("assistant", message);
         new ChatSession(store).reply("それいいね。", true, (instructions, input, delta) -> {
-            assert input.getJSONObject(input.length() - 2).getString("content").equals("温泉のあるところに行ってみたいな。");
+            assert input.getJSONObject(input.length() - 3).getString("content").equals("温泉のあるところに行ってみたいな。");
             assert input.getJSONObject(input.length() - 1).getString("content").equals("それいいね。");
             assert input.getJSONObject(1).getString("content").contains("attachment:");
             return "じゃあいくつか探してみよう。";
@@ -675,7 +742,7 @@ public final class ChatSessionTest {
         };
         new ChatSession(store).reply("あのとき何て言ったっけ？", true, (instructions, input, delta) -> {
             assert instructions.contains("quotes") && instructions.contains("一字一句");
-            JSONObject reference = new JSONObject(input.getJSONObject(0).getString("content").replaceFirst("^[^\\n]*\\n", ""));
+            JSONObject reference = dynamicReference(input);
             JSONObject quote = reference.getJSONArray("quotes").getJSONObject(0);
             assert quote.getString("content").equals(original);
             assert quote.getString("role").equals("assistant");
@@ -715,7 +782,7 @@ public final class ChatSessionTest {
             }
         };
         new ChatSession(store).reply("最近どう？", true, (instructions, input, delta) -> {
-            JSONObject data = new JSONObject(input.getJSONObject(0).getString("content").replaceFirst("^[^\\n]*\\n", ""));
+            JSONObject data = staticReference(input);
             assert data.getJSONObject("profile").getString("自由記述").equals("- 趣味: 陶芸");
             assert !data.getJSONObject("profile").toString().contains("以前は");
             return "元気だよ";
@@ -755,7 +822,7 @@ public final class ChatSessionTest {
         for (int i = 0; i < 10; i++) { store.add("user", "別の話"); store.add("assistant", "雑談"); }
         ChatSession session = new ChatSession(store);
         session.reply("まだ嬉しい？", true, (instructions, input, delta) -> {
-            JSONObject reference = new JSONObject(input.getJSONObject(0).getString("content").split("\\n", 2)[1]);
+            JSONObject reference = dynamicReference(input);
             assert reference.getJSONObject("continuity").getJSONObject("assistant_state").getString("emotion").equals("ほっとして嬉しい");
             assert instructions.contains("assistant_state") && instructions.contains("恒久的");
             return reply("うん、一緒に喜べたことが嬉しいよ");
@@ -791,7 +858,7 @@ public final class ChatSessionTest {
         ChatSession session = new ChatSession(store);
         int[] requests = {0, 0};
         session.reply("今日の夕飯は何がいい？", true, (instructions, input, delta) -> {
-            JSONObject reference = new JSONObject(input.getJSONObject(0).getString("content").split("\\n", 2)[1]);
+            JSONObject reference = dynamicReference(input);
             JSONObject relationship = reference.getJSONObject("continuity").getJSONObject("relationship");
             assert relationship.getString("trust").equals("謝罪は受け止めたが信頼はまだ慎重");
             assert relationship.getString("openness").equals("雑談はできるが秘密はまだ話さない");
@@ -862,7 +929,7 @@ public final class ChatSessionTest {
         store.add("user", "そうだよ");
         store.add("assistant", "晴れてたね");
         new ChatSession(store).reply("前の旅を覚えてる？" + image, true, (instructions, input, delta) -> {
-            JSONObject data = new JSONObject(input.getJSONObject(0).getString("content").split("\\n", 2)[1]);
+            JSONObject data = dynamicReference(input);
             JSONObject state = data.getJSONObject("continuity");
             assert state.getLong("through_id") == 23;
             JSONArray subset = state.getJSONArray("episodes");
@@ -873,7 +940,7 @@ public final class ChatSessionTest {
             assert !input.getJSONObject(1).getString("content").contains("attachment:");
             assert !input.getJSONObject(2).getString("content").contains("attachment:");
             assert input.getJSONObject(3).getString("content").contains(image);
-            assert input.getJSONObject(7).getString("content").endsWith(image);
+            assert input.getJSONObject(8).getString("content").endsWith(image);
             return reply("覚えているよ");
         }, new Listener());
         assert store.continuity.getJSONArray("episodes").length() == 30;
@@ -893,8 +960,8 @@ public final class ChatSessionTest {
         String generated = "うん。\n[発言ID: 1385]\nL'd: 2026-11-14T03:51:11.093Z]\n続けよう。";
         new ChatSession(store).reply("2026-11-14の予定を話そう", true, (instructions, input, delta) -> {
             assert input.getJSONObject(2).getString("content").equals("前の返答");
-            assert input.getJSONObject(3).getString("content").equals("2026-11-14の予定を話そう");
-            JSONObject reference = new JSONObject(input.getJSONObject(0).getString("content").split("\\n", 2)[1]);
+            assert input.getJSONObject(4).getString("content").equals("2026-11-14の予定を話そう");
+            JSONObject reference = dynamicReference(input);
             JSONObject metadata = reference.getJSONArray("history").getJSONObject(1);
             assert metadata.getLong("id") == 2 && metadata.getInt("input_index") == 2;
             assert !metadata.has("truncated");
@@ -904,6 +971,18 @@ public final class ChatSessionTest {
         }, listener);
         assert listener.stream.equals("うん。\n続けよう。");
         assert store.texts.get(store.texts.size() - 1).equals("うん。\n続けよう。");
+    }
+
+    private static JSONObject staticReference(JSONArray input) throws Exception {
+        String content = input.getJSONObject(0).getString("content");
+        assert content.startsWith(ChatSession.STATIC_REFERENCE_HEADER) : "Expected static prefix at input[0]";
+        return new JSONObject(content.substring(ChatSession.STATIC_REFERENCE_HEADER.length()));
+    }
+
+    private static JSONObject dynamicReference(JSONArray input) throws Exception {
+        String content = input.getJSONObject(input.length() - 2).getString("content");
+        assert content.startsWith(ChatSession.REFERENCE_HEADER) : "Expected dynamic reference at input[len-2]";
+        return new JSONObject(content.substring(ChatSession.REFERENCE_HEADER.length()));
     }
 
     private static String reply(String text) { return text == null ? null : text + "\n<assistant_state>\nnull"; }
@@ -919,7 +998,9 @@ public final class ChatSessionTest {
                         .put("updated_at", "2026-11-14T01:00:00Z")));
         int[] requests = {0, 0};
         replyAndOrganize(new ChatSession(selected),"人物像とは無関係な話題", true, (instructions, input, delta) -> {
-            JSONObject data = new JSONObject(input.getJSONObject(0).getString("content").replaceFirst("^[^\\n]*\\n", ""));
+            JSONObject data = instructions.equals(ChatSession.EXTRACT)
+                    ? new JSONObject(input.getJSONObject(0).getString("content"))
+                    : staticReference(input);
             JSONObject persona = data.getJSONObject("persona");
             assert persona.getInt("revision") == 3;
             assert persona.getJSONArray("fields").getJSONObject(0).getString("text").equals("率直で短く話す。");

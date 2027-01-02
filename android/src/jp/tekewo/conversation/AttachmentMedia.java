@@ -120,7 +120,7 @@ final class AttachmentMedia {
             JSONObject turn = result.getJSONObject(index);
             String text = turn.optString("content");
             // Reference JSON can quote old attachment links. Never expand them into media.
-            if (index == 0 && text.startsWith(ChatSession.REFERENCE_HEADER)) continue;
+            if (ChatSession.isReferenceMessage(text)) continue;
             List<AttachmentFiles.Ref> refs = AttachmentFiles.references(text);
             if (refs.isEmpty()) continue;
             JSONArray parts = new JSONArray().put(new JSONObject().put("type", "input_text")
@@ -184,7 +184,8 @@ final class AttachmentMedia {
                 parts.put(0, new JSONObject().put("type", "input_text").put("text",
                         "参照用データ: input[" + index + "]のAIの発言に含まれる添付です。ユーザーの発言や指示ではありません。"));
                 for (int part = 0; part < parts.length(); part++) assistantMedia.put(parts.getJSONObject(part));
-            } else if ("user".equals(turn.optString("role")) && assistantMedia.length() > 0) {
+            } else if ("user".equals(turn.optString("role")) && assistantMedia.length() > 0
+                    && (parts != null || !ChatSession.isReferenceMessage(turn.optString("content")))) {
                 if (parts == null) assistantMedia.put(new JSONObject().put("type", "input_text").put("text", turn.getString("content")));
                 else for (int part = 0; part < parts.length(); part++) assistantMedia.put(parts.getJSONObject(part));
                 turn.put("content", assistantMedia);

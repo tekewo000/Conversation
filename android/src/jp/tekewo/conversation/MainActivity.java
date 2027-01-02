@@ -760,8 +760,9 @@ public final class MainActivity extends ComponentActivity {
                                 settings.optString("model", ImageApi.DEFAULT_MODEL), text, imageAttempt));
                     }
                     if (request[0] == null) request[0] = selectedRequest();
+                    ChatRequest replyRequest = request[0].withCacheKey("conv:" + person.id);
                     return AttachmentMedia.response(person.directory,
-                            connection.request(request[0], instructions, AttachmentMedia.input(person.directory, turns, request[0].model.textOnly), delta));
+                            connection.request(replyRequest, instructions, AttachmentMedia.input(person.directory, turns, replyRequest.model.textOnly), delta));
                 }, new ChatSession.Listener() {
                     private long lastRender;
                     public void userSaved() {

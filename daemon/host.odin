@@ -43,7 +43,7 @@ Call :: struct {
     socket: net.TCP_Socket,
     auth: ws.Auth,
     disconnected, memory, streaming, retry: bool,
-    final_delta: string,
+    final_delta, cache_key: string,
     preference: Model_Preference,
 }
 
@@ -79,14 +79,15 @@ visible_delta :: proc(delta: string, data: rawptr) {
 chatgpt :: proc(instructions, input_json: string, on_delta: session.Emit, data: rawptr) -> (string, string) {
     c := cast(^Call)data
     selected := c.preference
-    return provider.request(c.host.directory, selected.model, instructions, input_json, on_delta, data, selected.effort, selected.fast)
+    return provider.request(c.host.directory, selected.model, instructions, input_json, on_delta, data, selected.effort, selected.fast, c.cache_key)
 }
 
 unlocked_request :: proc(instructions, input_json: string, on_delta: session.Emit, data: rawptr) -> (string, string) {
     c := cast(^Call)data
+    c.preference = request_preference(c.host, c.memory)
+    c.cache_key = "" if c.memory || c.host.person_id == "" else fmt.tprintf("conv:%s", c.host.person_id)
     sync.mutex_unlock(&c.host.gate)
     defer sync.mutex_lock(&c.host.gate)
-    c.preference = request_preference(c.host, c.memory)
     c.streaming = true
     defer c.streaming = false
     return c.host.request(instructions, input_json, on_delta, data)

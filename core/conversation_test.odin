@@ -95,7 +95,7 @@ short_term_context_keeps_thirty_exchanges_plus_current_input_with_escaped_long_t
  assert(e2==nil)
  defer delete(body)
  assert(execute("BEGIN IMMEDIATE"))
- for _ in 0..<35 {
+ for _ in 0..<45 {
   assert(insert_message("user",body)>0)
   assert(insert_message("assistant",body)>0)
  }
@@ -110,8 +110,8 @@ short_term_context_keeps_thirty_exchanges_plus_current_input_with_escaped_long_t
  defer json.destroy_value(root)
  rows:=root.(json.Object)["messages"].(json.Array)
  testing.expect_value(t,len(rows),61)
- testing.expect_value(t,i64(rows[0].(json.Object)["id"].(json.Integer)),11)
- testing.expect_value(t,i64(rows[len(rows)-1].(json.Object)["id"].(json.Integer)),71)
+ testing.expect_value(t,i64(rows[0].(json.Object)["id"].(json.Integer)),31)
+ testing.expect_value(t,i64(rows[len(rows)-1].(json.Object)["id"].(json.Integer)),91)
  testing.expect(t,bool(rows[0].(json.Object)["truncated"].(json.Boolean)))
  testing.expect_value(t,string(rows[len(rows)-1].(json.Object)["content"].(json.String)),"今回の入力は全文")
  testing.expect(t,len(output)<800000,"Escaped long history must remain bounded while retaining every selected turn.")
@@ -120,9 +120,10 @@ short_term_context_keeps_thirty_exchanges_plus_current_input_with_escaped_long_t
  assert(valid)
  defer json.destroy_value(compact)
  recent:=compact.(json.Object)["messages"].(json.Array)
- if !testing.expect_value(t,len(recent),13) do return
- testing.expect_value(t,i64(recent[0].(json.Object)["id"].(json.Integer)),59)
- testing.expect_value(t,i64(recent[12].(json.Object)["id"].(json.Integer)),71)
+ // For N=91, block-aligned anchor is 1 + ((91-61)/20)*20 = 21 -> 71 messages (21..91).
+ if !testing.expect_value(t,len(recent),71) do return
+ testing.expect_value(t,i64(recent[0].(json.Object)["id"].(json.Integer)),21)
+ testing.expect_value(t,i64(recent[70].(json.Object)["id"].(json.Integer)),91)
 }
 
 @(test)

@@ -21,15 +21,16 @@ public final class ConnectionTest {
         check(model.efforts.size() == 3 && model.efforts.contains("ultra"), "catalog efforts retained without a hardcoded model list");
         check(model.supportsFast, "priority tier enables Fast");
         JSONArray turns = new JSONArray().put(new JSONObject().put("role", "user").put("content", "こんにちは"));
-        JSONObject request = new ChatRequest(model, "high", true).body("instructions", turns);
+        JSONObject request = new ChatRequest(model, "high", true).withCacheKey("conv:person-1").body("instructions", turns);
         check("test-model".equals(request.getString("model")), "selected model reaches request");
         check("high".equals(request.getJSONObject("reasoning").getString("effort")), "selected effort reaches request");
         check("priority".equals(request.getString("service_tier")), "Fast uses priority tier");
+        check("conv:person-1".equals(request.getString("prompt_cache_key")), "prompt cache key reaches official responses request");
         check(request.getBoolean("stream") && !request.getBoolean("store")
                 && "こんにちは".equals(request.getJSONArray("input").getJSONObject(0).getString("content"))
                 && "instructions".equals(request.getString("instructions")), "streaming, privacy and conversation preserved");
         JSONObject defaults = new ChatRequest(model, "", false).body(null, turns);
-        check(!defaults.has("tools"), "ordinary replies do not require image generation support");
+        check(!defaults.has("tools") && !defaults.has("prompt_cache_key"), "ordinary replies omit unset optional fields");
         check(!defaults.has("reasoning") && "default".equals(defaults.getString("service_tier")), "default effort omitted and Fast off explicitly standard");
         fails(() -> new ChatRequest(model, "unsupported", false).body("", turns));
         fails(() -> new ChatRequest(model, "low", false).body("", new JSONArray()));

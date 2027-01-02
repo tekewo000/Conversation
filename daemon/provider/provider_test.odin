@@ -123,10 +123,15 @@ request_json :: proc(t: ^testing.T) {
     testing.expect(t, text_field(object, "service_tier") == "default")
     _, has_reasoning := object["reasoning"]
     testing.expect(t, !has_reasoning)
-    configured, configured_err := response_body("model", "", `[{"role":"user","content":"text"}]`, "high", true)
+    configured, configured_err := response_body("model", "", `[{"role":"user","content":"text"}]`, "high", true, "conv:person-1")
     configured_object, configured_ok := parse_object(configured)
     testing.expect(t, configured_err == "" && configured_ok && text_field(configured_object, "service_tier") == "priority")
     testing.expect(t, text_field(object_field(configured_object["reasoning"]), "effort") == "high")
+    testing.expect(t, text_field(configured_object, "prompt_cache_key") == "conv:person-1")
+    long_key := strings.repeat("a", 65)
+    defer delete(long_key)
+    _, bad_cache_err := response_body("valid", "", `[{"role":"user","content":"text"}]`, "", false, long_key)
+    testing.expect(t, bad_cache_err != "")
     _, bad_err := response_body("valid", "", "[] {}")
     testing.expect(t, bad_err != "")
 }

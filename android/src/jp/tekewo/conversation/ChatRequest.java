@@ -73,11 +73,24 @@ final class ChatRequest {
     final Model model;
     final String effort;
     final boolean fast;
+    final String cacheKey;
 
     ChatRequest(Model model, String effort, boolean fast) {
+        this(model, effort, fast, "");
+    }
+
+    ChatRequest(Model model, String effort, boolean fast, String cacheKey) {
         this.model = model;
         this.effort = effort;
         this.fast = fast;
+        this.cacheKey = cacheKey == null ? "" : cacheKey.trim();
+    }
+
+    ChatRequest withCacheKey(String key) {
+        if (key == null) return this;
+        String trimmed = key.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 64) return this;
+        return new ChatRequest(model, effort, fast, trimmed);
     }
 
     void validate(JSONArray input) throws IOException {
@@ -86,6 +99,7 @@ final class ChatRequest {
         if (effort == null || (!effort.isEmpty() && !model.efforts.contains(effort)))
             throw new IOException("このモデルでは選択したEffortを利用できません。設定を選び直してください。");
         if (fast && !model.supportsFast) throw new IOException("このモデルではFastを利用できません。");
+        if (cacheKey.length() > 64) throw new IOException("キャッシュキーが不正です。");
     }
 
     JSONObject body(String instructions, JSONArray input) throws IOException, JSONException {
@@ -94,6 +108,7 @@ final class ChatRequest {
                 .put("input", input).put("stream", true).put("store", false)
                 .put("service_tier", fast ? "priority" : "default");
         if (!effort.isEmpty()) body.put("reasoning", new JSONObject().put("effort", effort));
+        if (!cacheKey.isEmpty()) body.put("prompt_cache_key", cacheKey);
         return body;
     }
 }

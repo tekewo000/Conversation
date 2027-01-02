@@ -2,6 +2,7 @@ package session
 
 import db "../../core"
 import "core:encoding/json"
+import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -40,17 +41,28 @@ fixture_request :: proc(instructions, input_json: string, on_delta: Emit, data: 
     defer json.destroy_value(parsed)
     input := parsed.(json.Array)
     if fixture.attachment_text != "" {
-        previous := input[len(input)-2].(json.Object)
+        previous := input[len(input)-3].(json.Object)
+        ref_slot := input[len(input)-2].(json.Object)
         current := input[len(input)-1].(json.Object)
         parts := current["content"].(json.Array)
         testing.expect_value(fixture.t, string_field(previous, "role"), "assistant")
+        testing.expect(fixture.t, strings.has_prefix(string_field(ref_slot, "content"), REFERENCE_HEADER))
         testing.expect_value(fixture.t, string_field(current, "role"), "user")
         testing.expect_value(fixture.t, string_field(parts[len(parts)-1].(json.Object), "text"), fixture.attachment_text)
     }
     if fixture.inspect_prompt {
         testing.expect(fixture.t, strings.contains(instructions, "source_ids"))
         testing.expect_value(fixture.t, string_field(input[len(input)-1].(json.Object), "content"), fixture.current)
-        reference_text := string_field(input[0].(json.Object), "content")
+        static_text := string_field(input[0].(json.Object), "content")
+        testing.expect(fixture.t, strings.has_prefix(static_text, STATIC_REFERENCE_HEADER))
+        static_raw, static_error := json.parse(strings.trim_prefix(static_text, STATIC_REFERENCE_HEADER), .JSON, true)
+        assert(static_error == nil)
+        defer json.destroy_value(static_raw)
+        static_ref := static_raw.(json.Object)
+        testing.expect_value(fixture.t, string_field(object_field(static_ref, "person"), "name"), "葵")
+        testing.expect_value(fixture.t, string_field(object_field(static_ref, "profile"), "基本情報"), "- 名前: 葵")
+
+        reference_text := string_field(input[len(input)-2].(json.Object), "content")
         testing.expect(fixture.t, strings.has_prefix(reference_text, REFERENCE_HEADER))
         raw, ref_error := json.parse(strings.trim_prefix(reference_text, REFERENCE_HEADER), .JSON, true)
         assert(ref_error == nil)
@@ -60,8 +72,6 @@ fixture_request :: proc(instructions, input_json: string, on_delta: Emit, data: 
         iso, consumed := time.rfc3339_to_time_utc(stamp)
         testing.expect(fixture.t, consumed > 0 && abs(time.diff(iso, time.now())) < 5 * time.Second)
         testing.expect(fixture.t, string_field(reference, "time_zone") != "")
-        testing.expect_value(fixture.t, string_field(object_field(reference, "person"), "name"), "葵")
-        testing.expect_value(fixture.t, string_field(object_field(reference, "profile"), "基本情報"), "- 名前: 葵")
         testing.expect(fixture.t, len(array_field(object_field(reference, "continuity"), "threads")) > 0)
         memories := array_field(reference, "memories")
         found_promise := false
@@ -84,9 +94,9 @@ fixture_request :: proc(instructions, input_json: string, on_delta: Emit, data: 
         }
         testing.expect(fixture.t, found_quote, "The quote must contain or point at the complete original.")
         prior_bytes := 0
-        for value in input[1:len(input)-1] do prior_bytes += len(string_field(value.(json.Object), "content"))
+        for value in input[1:len(input)-2] do prior_bytes += len(string_field(value.(json.Object), "content"))
         testing.expect(fixture.t, prior_bytes <= HISTORY_BYTES)
-        testing.expect(fixture.t, len(input) >= 3, "Recent dialogue must survive the history budget.")
+        testing.expect(fixture.t, len(input) >= 4, "Recent dialogue must survive the history budget.")
     }
     if fixture.inspect_extraction {
         testing.expect(fixture.t, on_delta == nil && len(input) == 1)
@@ -222,4 +232,82 @@ expand_short_reference_and_consolidate_pending_batch :: proc(t: ^testing.T) {
     testing.expect(t, strings.contains(string(db.conversation_context_semantic("夏祭り", "[]")), "夏祭りの宿は露天に決定。"))
     testing.expect_value(t, extract(fixture_request, &fixture), "")
     testing.expect_value(t, fixture.calls, 1)
+}
+
+@(test)
+block_sliding_retains_60_messages_and_stabilizes_cache_prefix :: proc(t: ^testing.T) {
+    dir, create_error := os.make_directory_temp("", "conversation-pc-cache-*", context.allocator)
+    assert(create_error == nil)
+    defer delete(dir)
+    defer os.remove_all(dir)
+    path := strings.clone_to_cstring(dir)
+    defer delete(path)
+    defer db.conversation_close()
+    assert(db.conversation_init(path))
+    assert(db.conversation_import_person(TEST_PERSON), string(db.conversation_error()))
+    assert(db.conversation_add_message("user", "山梨の図書館で青い本を読んだ") == 1)
+    assert(db.conversation_add_message("assistant", "青い本、覚えておくね") == 2)
+    for i in 3..=80 {
+        role: cstring = "user" if i % 2 == 1 else "assistant"
+        assert(db.conversation_add_message(role, "会話ターンの記録") == i64(i))
+    }
+
+    build_array :: proc(text, snapshot: string) -> json.Array {
+        arena: virtual.Arena
+        assert(virtual.arena_init_growing(&arena) == nil)
+        defer virtual.arena_destroy(&arena)
+        encoded, err := reply_input(text, snapshot, virtual.arena_allocator(&arena))
+        assert(err == "")
+        parsed, parse_err := json.parse(encoded, .JSON, true)
+        assert(parse_err == nil)
+        return parsed.(json.Array)
+    }
+
+    assert(db.conversation_add_message("user", "81番目の質問") == 81)
+    arr1 := build_array("81番目の質問", string(db.conversation_context_semantic("81番目の質問", "[]")))
+    defer json.destroy_value(arr1)
+    // input[0] = static, input[1..60] = messages 21..80, input[61] = dynamic, input[62] = current 81
+    testing.expect_value(t, len(arr1), 63)
+    ref1_raw, r1_err := json.parse(strings.trim_prefix(string_field(arr1[61].(json.Object), "content"), REFERENCE_HEADER), .JSON, true)
+    assert(r1_err == nil)
+    defer json.destroy_value(ref1_raw)
+    hist1 := array_field(ref1_raw.(json.Object), "history")
+    testing.expect_value(t, len(hist1), 61)
+    testing.expect_value(t, integer_field(hist1[0].(json.Object), "id"), i64(21))
+    testing.expect_value(t, integer_field(hist1[60].(json.Object), "id"), i64(81))
+    testing.expect_value(t, integer_field(hist1[60].(json.Object), "input_index"), i64(62))
+
+    assert(db.conversation_add_message("assistant", "82番目の返答") == 82)
+    assert(db.conversation_add_message("user", "図書館の青い本って覚えてる？") == 83)
+    arr2 := build_array("図書館の青い本って覚えてる？", string(db.conversation_context_semantic("図書館の青い本って覚えてる？", "[]")))
+    defer json.destroy_value(arr2)
+    // Still anchored at 21 -> prefix input[0..60] must be byte-for-byte identical even with old FTS hit!
+    testing.expect_value(t, len(arr2), 65)
+    for i in 0..=60 {
+        testing.expect_value(t, string_field(arr2[i].(json.Object), "role"), string_field(arr1[i].(json.Object), "role"))
+        testing.expect_value(t, string_field(arr2[i].(json.Object), "content"), string_field(arr1[i].(json.Object), "content"))
+    }
+    testing.expect_value(t, string_field(arr2[61].(json.Object), "content"), "81番目の質問")
+    testing.expect_value(t, string_field(arr2[62].(json.Object), "content"), "82番目の返答")
+    ref2_raw, r2_err := json.parse(strings.trim_prefix(string_field(arr2[63].(json.Object), "content"), REFERENCE_HEADER), .JSON, true)
+    assert(r2_err == nil)
+    defer json.destroy_value(ref2_raw)
+    evidence2 := array_field(ref2_raw.(json.Object), "evidence")
+    testing.expect(t, len(evidence2) >= 1 && strings.contains(string_field(evidence2[0].(json.Object), "content"), "山梨の図書館"))
+
+    // Advance past the 20-message block boundary to 101: anchor slides cleanly from 21 to 41.
+    for i in 84..=100 {
+        role: cstring = "user" if i % 2 == 1 else "assistant"
+        assert(db.conversation_add_message(role, "続きの雑談") == i64(i))
+    }
+    assert(db.conversation_add_message("user", "101番目の質問") == 101)
+    arr3 := build_array("101番目の質問", string(db.conversation_context_semantic("101番目の質問", "[]")))
+    defer json.destroy_value(arr3)
+    testing.expect_value(t, len(arr3), 63)
+    ref3_raw, r3_err := json.parse(strings.trim_prefix(string_field(arr3[61].(json.Object), "content"), REFERENCE_HEADER), .JSON, true)
+    assert(r3_err == nil)
+    defer json.destroy_value(ref3_raw)
+    hist3 := array_field(ref3_raw.(json.Object), "history")
+    testing.expect_value(t, integer_field(hist3[0].(json.Object), "id"), i64(41))
+    testing.expect_value(t, integer_field(hist3[60].(json.Object), "id"), i64(101))
 }

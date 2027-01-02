@@ -725,7 +725,9 @@ CONTEXT_JSON :: `WITH `+THREAD_HITS+`, prioritized AS MATERIALIZED (
 ), past_messages AS MATERIALIZED (
  SELECT rowid AS id,substr(snippet(messages_fts,0,'','',char(8230),64),1,512) AS excerpt FROM messages_fts WHERE messages_fts MATCH ?2 ORDER BY rank LIMIT 4
 ), recent_messages AS (
- SELECT id FROM messages ORDER BY id DESC LIMIT CASE WHEN ?3 IS NULL THEN 61 ELSE 13 END
+ SELECT id FROM messages WHERE id >= CASE WHEN ?3 IS NULL
+  THEN max(1, coalesce((SELECT max(id) FROM messages), 1) - 60)
+  ELSE 1 + (max(0, coalesce((SELECT max(id) FROM messages), 1) - 61) / 20) * 20 END
 ), referenced_messages AS MATERIALIZED (
  SELECT CAST(s.value AS INTEGER) AS id,1 AS priority FROM recalled r,json_each(r.entry,'$.source_ids') s
  UNION ALL SELECT message_id,5 FROM memory_sources WHERE memory_id IN (SELECT id FROM selected)
@@ -753,7 +755,7 @@ CONTEXT_JSON :: `WITH `+THREAD_HITS+`, prioritized AS MATERIALIZED (
 ), message_budget AS (
  SELECT id,category,row,sum(length(CAST(row AS BLOB))+1) OVER(PARTITION BY category ORDER BY priority,id DESC ROWS UNBOUNDED PRECEDING) AS bytes FROM message_rows
 )
- SELECT json_object('person',json(` + PERSON_JSON + `),'persona',json(` + PERSONA_JSON + `),'profile_facts',json(` + PROFILE_FACTS_JSON + `),'continuity',json(` + CONTINUITY_JSON + `),'recalled_threads',json((SELECT json_group_array(json(entry)) FROM recalled)),'memory_progress',`+MEMORY_PROGRESS_JSON+`,'messages',json((SELECT json_group_array(json(row)) FROM (SELECT row FROM message_budget WHERE bytes<=CASE category WHEN 0 THEN 786432 ELSE 20000 END ORDER BY id))),'memories',json((SELECT json_group_array(json(row)) FROM memory_budget WHERE bytes<=10000)),'quotes',json((SELECT json_group_array(json(row)) FROM quote_budget WHERE bytes<=400000)))`
+ SELECT json_object('person',json(` + PERSON_JSON + `),'persona',json(` + PERSONA_JSON + `),'profile_facts',json(` + PROFILE_FACTS_JSON + `),'continuity',json(` + CONTINUITY_JSON + `),'recalled_threads',json((SELECT json_group_array(json(entry)) FROM recalled)),'memory_progress',`+MEMORY_PROGRESS_JSON+`,'messages',json((SELECT json_group_array(json(row)) FROM (SELECT row FROM message_budget WHERE bytes<=CASE category WHEN 0 THEN 1048576 ELSE 20000 END ORDER BY id))),'memories',json((SELECT json_group_array(json(row)) FROM memory_budget WHERE bytes<=10000)),'quotes',json((SELECT json_group_array(json(row)) FROM quote_budget WHERE bytes<=400000)))`
 
 @(export)
 conversation_context :: proc "c" (query: cstring) -> cstring {

@@ -118,7 +118,7 @@ extraction_lookup :: proc(messages: json.Array) -> string {
 
 extraction_evidence :: proc(rows: json.Array, sources: map[i64]bool, first: i64) -> json.Array {
     result := make(json.Array)
-    left := HISTORY_BYTES
+    left := EXTRACTION_EVIDENCE_BYTES
     // Select recent and referenced prior originals, in the order the model needs them.
     reversed := make(json.Array)
     for i := len(rows) - 1; i >= 0 && left > 180; i -= 1 {
