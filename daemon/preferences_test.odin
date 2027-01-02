@@ -23,6 +23,10 @@ model_settings_round_trip :: proc(t: ^testing.T) {
     }
     host.preferences.catalog = fixture
     defer host.preferences.catalog = nil
+    when !#config(CONVERSATION_OFFLINE_TEST, false) {
+        host.preferences.agy_catalog = OFFLINE_AGY_MODELS[:]
+    }
+    defer host.preferences.agy_catalog = nil
 
     data, read_err := preferences_read(&host, false)
     defer delete(data)
@@ -65,6 +69,18 @@ model_settings_round_trip :: proc(t: ^testing.T) {
     revision_after_restart := preferences_revision(&restarted)
     defer delete(revision_after_restart)
     testing.expect(t, revision_after_restart == "1")
+
+    agy_change := `{"revision":"1","reply_model":"agy:test-low","reply_effort":"","reply_fast":false,"memory_model":"offline-test","memory_effort":"low","memory_fast":false}`
+    agy_result, agy_error := preferences_save(&host, agy_change)
+    defer delete(agy_result)
+    assert(agy_error == "" && json.unmarshal_string(agy_result, &object, .JSON, context.temp_allocator) == nil)
+    agy_models, _ := object["antigravity_models"].(json.Array)
+    assert(len(agy_models) == 1)
+    model, _ := agy_models[0].(json.Object)
+    agy_efforts, valid := model["efforts"].(json.Array)
+    testing.expect(t, valid && len(agy_efforts) == 0 && request_preference(&host, false).model == "agy:test-low")
+    _, agy_memory_error := preferences_save(&host, `{"revision":"2","reply_model":"offline-test","reply_effort":"","reply_fast":false,"memory_model":"agy:test-low","memory_effort":"","memory_fast":false}`)
+    testing.expect(t, agy_memory_error == SETTINGS_INVALID)
 }
 
 @(test)

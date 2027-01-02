@@ -34,6 +34,8 @@ Preference_Response :: struct {
     using _: Preference_Record,
     models: []provider.Model,
     usage: string `json:",omitempty"`,
+    antigravity_models: []provider.Model,
+    antigravity_status: string `json:",omitempty"`,
 }
 
 Preferences :: struct {
@@ -43,12 +45,20 @@ Preferences :: struct {
     catalog: []provider.Model,
     catalog_request: bool,
     last_refresh: time.Tick,
+    agy_catalog: []provider.Model,
+    agy_status: string,
+    agy_refreshing: bool,
+    agy_last_refresh: time.Tick,
 }
 
 OFFLINE_MODELS := [?]provider.Model{
     {"offline-test", "Offline test", []string{"low", "medium", "high", "xhigh"}, true},
     {"offline-test-secondary", "Offline test secondary", []string{"low", "high"}, true},
     {"offline-test-standard", "Offline test standard", []string{}, false},
+}
+
+OFFLINE_AGY_MODELS := [?]provider.Model{
+    {id="agy:test-low", label="Antigravity · Test (Low)"},
 }
 
 preference_path :: proc(h: ^Host) -> string {
@@ -81,6 +91,10 @@ parse_preferences :: proc(raw: string) -> (record: Preference_Record, ok: bool) 
        !memory_model_ok || !memory_effort_ok || !memory_fast_ok || len(revision) > 20 ||
        !preference_valid(reply_model, 512, false) || !preference_valid(reply_effort, 128, true) ||
        !preference_valid(memory_model, 512, false) || !preference_valid(memory_effort, 128, true) {
+        return
+    }
+    if strings.has_prefix(memory_model, AGY_PREFIX) ||
+       (strings.has_prefix(reply_model, AGY_PREFIX) && (reply_effort != "" || reply_fast)) {
         return
     }
     return {revision, reply_model, reply_effort, memory_model, memory_effort, reply_fast, memory_fast}, true
@@ -137,6 +151,7 @@ close_preferences :: proc(h: ^Host) {
     p := &h.preferences
     delete_preference_record(p.record, p.allocator)
     provider.close_catalog(p.catalog, p.allocator)
+    provider.close_catalog(p.agy_catalog, p.allocator)
     p.record = {}
     p.catalog = nil
 }
@@ -174,7 +189,7 @@ available_models :: proc(p: ^Preferences) -> []provider.Model {
         for role_index in 0..<2 {
             memory := role_index == 1
             role := role_preference(p.record, memory)
-            if role.model == "" do continue
+            if role.model == "" || strings.has_prefix(role.model, AGY_PREFIX) do continue
             if len(models) > 0 && models[0].id == role.model {
                 models[0].fast ||= role.fast
                 if role.effort != "" && !slice.contains(models[0].efforts, role.effort) {
@@ -195,9 +210,43 @@ available_models :: proc(p: ^Preferences) -> []provider.Model {
 
 preference_json :: proc(p: ^Preferences) -> (string, string) {
     usage := SETTINGS_USAGE_URL if len(p.catalog) > 0 else ""
-    data, err := json.marshal(Preference_Response{p.record, available_models(p), usage})
+    agy := available_agy_models(p)
+    if strings.has_prefix(p.record.reply_model, AGY_PREFIX) &&
+       !preference_supported(role_preference(p.record, false), agy) {
+        with_saved := make([]provider.Model, len(agy)+1, context.temp_allocator)
+        copy(with_saved, agy)
+        with_saved[len(agy)] = {id=p.record.reply_model, label=fmt.tprintf("Antigravity · %s（現在は利用不可）", strings.trim_prefix(p.record.reply_model, AGY_PREFIX))}
+        agy = with_saved
+    }
+    data, err := json.marshal(Preference_Response{p.record, available_models(p), usage, agy, p.agy_status})
     if err != nil do return "", "Could not encode the model settings."
     return string(data), ""
+}
+
+available_agy_models :: proc(p: ^Preferences) -> []provider.Model {
+    when #config(CONVERSATION_OFFLINE_TEST, false) do return OFFLINE_AGY_MODELS[:]
+    return p.agy_catalog
+}
+
+refresh_agy_catalog :: proc(h: ^Host) {
+    when !#config(CONVERSATION_OFFLINE_TEST, false) {
+        p := &h.preferences
+        sync.mutex_lock(&p.gate)
+        if p.agy_refreshing || (p.agy_last_refresh != {} && time.tick_since(p.agy_last_refresh) < 5*time.Second) {
+            sync.mutex_unlock(&p.gate)
+            return
+        }
+        p.agy_refreshing = true
+        sync.mutex_unlock(&p.gate)
+        catalog, err := agy_read_catalog(h.directory, p.allocator)
+        sync.mutex_lock(&p.gate)
+        defer sync.mutex_unlock(&p.gate)
+        provider.close_catalog(p.agy_catalog, p.allocator)
+        p.agy_catalog = catalog
+        p.agy_status = err
+        p.agy_last_refresh = time.tick_now()
+        p.agy_refreshing = false
+    }
 }
 
 refresh_catalog :: proc(h: ^Host, explicit: bool) {
@@ -228,7 +277,10 @@ refresh_catalog :: proc(h: ^Host, explicit: bool) {
 
 // JSON uses the caller's allocator. Catalog fetches never hold the preferences mutex.
 preferences_read :: proc(h: ^Host, refresh: bool) -> (string, string) {
-    if refresh do refresh_catalog(h, true)
+    if refresh {
+        refresh_catalog(h, true)
+        refresh_agy_catalog(h)
+    }
     p := &h.preferences
     sync.mutex_lock(&p.gate)
     defer sync.mutex_unlock(&p.gate)
@@ -255,7 +307,8 @@ preferences_save :: proc(h: ^Host, raw: string) -> (string, string) {
     for role_index in 0..<2 {
         memory := role_index == 1
         selected := role_preference(proposed, memory)
-        if selected != role_preference(p.record, memory) && !preference_supported(selected, models) {
+        catalog := available_agy_models(p) if !memory && strings.has_prefix(selected.model, AGY_PREFIX) else models
+        if selected != role_preference(p.record, memory) && !preference_supported(selected, catalog) {
             return "", "The selected model, Effort, or Fast setting is unavailable."
         }
     }
@@ -279,8 +332,8 @@ dispatch_preferences :: proc(c: ^Call, op, raw: string, refresh_models: bool) ->
     if op == "settings_set" {
         data, err = preferences_save(c.host, raw)
     } else {
-        refresh_catalog(c.host, refresh_models)
-        data, err = preferences_read(c.host, false)
+        if !refresh_models do refresh_catalog(c.host, false)
+        data, err = preferences_read(c.host, refresh_models)
     }
     if err == SETTINGS_CONFLICT {
         return send_json(c, struct {event, text, code: string, id: i64}{"error", err, "settings_conflict", 0})

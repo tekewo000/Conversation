@@ -58,6 +58,8 @@ Preferences :: struct {
     memory_model, memory_effort: string,
     memory_fast: bool,
     models: []Model,
+    antigravity_models, reply_models: []Model,
+    antigravity_status: string,
     usage, error: string,
 }
 
@@ -165,6 +167,8 @@ finish_job :: proc(ui: ^Desktop) {
             feedback(ui, "モデル設定を読み込めませんでした。", .Error)
         } else if operation == .Save {
             feedback(ui, "保存しました。次のリクエストから適用されます。", .Success)
+        } else if operation == .Refresh && ui.preferences.antigravity_status != "" {
+            feedback(ui, ui.preferences.antigravity_status)
         } else if len(ui.preferences.models) == 0 {
             feedback(ui, "モデル一覧を取得できませんでした。「再読み込み」を押してください。", .Error)
         } else if ui.preferences.revision == "" {
@@ -252,7 +256,11 @@ load_preferences :: proc(ui: ^Desktop, raw: string) -> bool {
     }
     ui.loaded = true
     ui.dirty = false
-    set_model(ui.reply, ui.preferences.models, ui.preferences.reply_model)
+    ui.preferences.reply_models = make([]Model, len(ui.preferences.models)+len(ui.preferences.antigravity_models),
+        mem.dynamic_arena_allocator(&ui.settings_memory))
+    copy(ui.preferences.reply_models, ui.preferences.models)
+    copy(ui.preferences.reply_models[len(ui.preferences.models):], ui.preferences.antigravity_models)
+    set_model(ui.reply, ui.preferences.reply_models, ui.preferences.reply_model)
     set_model(ui.memory, ui.preferences.models, ui.preferences.memory_model)
     configure_model(ui.reply, selected_model(ui, ui.reply.model), ui.preferences.reply_effort, ui.preferences.reply_fast)
     configure_model(ui.memory, selected_model(ui, ui.memory.model), ui.preferences.memory_effort, ui.preferences.memory_fast)
@@ -272,8 +280,9 @@ set_model :: proc(row: Model_Controls, models: []Model, model_id: string) {
 
 selected_model :: proc(ui: ^Desktop, handle: win.HWND) -> Model {
     index := combo_index(handle)
-    if index < 0 || index >= len(ui.preferences.models) do return {}
-    return ui.preferences.models[index]
+    models := ui.preferences.reply_models if handle == ui.reply.model else ui.preferences.models
+    if index < 0 || index >= len(models) do return {}
+    return models[index]
 }
 
 configure_model :: proc(row: Model_Controls, model: Model, effort: string, fast: bool) {
@@ -372,7 +381,8 @@ update_enabled :: proc(ui: ^Desktop) {
     enable(ui.copy_token, !busy && ui.host.running && ui.api.device_token != nil)
     for row in ([]Model_Controls{ui.reply, ui.memory}) {
         model := selected_model(ui, row.model)
-        enable(row.model, available && ui.loaded && len(ui.preferences.models) > 0)
+        models := ui.preferences.reply_models if row.model == ui.reply.model else ui.preferences.models
+        enable(row.model, available && ui.loaded && len(models) > 0)
         enable(row.effort, available && len(model.efforts) > 0)
         enable(row.fast, available && model.fast)
     }

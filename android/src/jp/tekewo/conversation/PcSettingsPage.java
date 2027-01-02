@@ -164,6 +164,8 @@ final class PcSettingsPage {
                 if (draft.models().isEmpty()) panel.message = "利用できるモデルがありません。PC の ChatGPT 接続を確認してください。";
                 else if (draft.reply().model().isEmpty() || draft.memory().model().isEmpty())
                     panel.message = "会話用と記憶整理用のモデルを選択してください。";
+                else if (draft.reply().model().startsWith("agy:"))
+                    panel.message = "Antigravity の返信はテキスト専用です。Antigravity 内の会話を引き継ぎます。";
             }
             addRole(panel, false);
             addRole(panel, true);
@@ -194,20 +196,30 @@ final class PcSettingsPage {
         String name = model != null ? model.label() : selection.model().isEmpty() ? "モデルを選択" : selection.model() + "（現在は利用不可）";
         ComposeUi.Panel models = choices(label + "モデル");
         for (PcSettings.Model option : draft.models()) {
-            addChoice(models, option.label(), option.id().equals(selection.model()), memory, option.select(selection));
+            addChoice(models, option.label(), option.id().equals(selection.model()), memory, option.select(selection),
+                    memory || draft.antigravityModels().isEmpty() ? "" : "ChatGPT");
+        }
+        if (!memory) {
+            for (PcSettings.Model option : draft.antigravityModels()) {
+                addChoice(models, option.label(), option.id().equals(selection.model()), false, option.select(selection), "Antigravity");
+            }
+            if (!draft.antigravityStatus().isEmpty()) models.message = draft.antigravityStatus();
         }
         ComposeUi.Row modelRow = row(label + "モデル", name, () -> compose.show(models), group);
-        modelRow.enabled = !busy && !draft.models().isEmpty();
+        modelRow.enabled = !busy && (!draft.models().isEmpty() || (!memory && !draft.antigravityModels().isEmpty()));
         panel.rows.add(modelRow);
+
+        // Antigravity's model entries already include the thinking level.
+        if (!memory && selection.model().startsWith("agy:")) return;
 
         boolean effortAvailable = model != null && !model.efforts().isEmpty();
         String effort = selection.effort().isEmpty() ? "既定" : selection.effort();
         ComposeUi.Panel efforts = choices(label + "Effort");
         addChoice(efforts, "既定（モデルに任せる）", selection.effort().isEmpty(), memory,
-                new PcSettings.Selection(selection.model(), "", selection.fast()));
+                new PcSettings.Selection(selection.model(), "", selection.fast()), "");
         if (effortAvailable) for (String level : model.efforts()) {
             addChoice(efforts, level, level.equals(selection.effort()), memory,
-                    new PcSettings.Selection(selection.model(), level, selection.fast()));
+                    new PcSettings.Selection(selection.model(), level, selection.fast()), "");
         }
         ComposeUi.Row effortRow = row(label + "Effort", effortAvailable ? effort : effort + " · 変更不可", () -> compose.show(efforts), group);
         effortRow.enabled = !busy && effortAvailable;
@@ -231,9 +243,10 @@ final class PcSettingsPage {
         return panel;
     }
 
-    private void addChoice(ComposeUi.Panel panel, String label, boolean checked, boolean memory, PcSettings.Selection value) {
+    private void addChoice(ComposeUi.Panel panel, String label, boolean checked, boolean memory, PcSettings.Selection value, String section) {
         ComposeUi.Row row = new ComposeUi.Row(label, () -> update(memory, value));
         row.checked = checked;
+        row.section = section;
         panel.rows.add(row);
     }
 

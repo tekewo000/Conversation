@@ -8,6 +8,7 @@ import ws "transport"
 import "core:encoding/json"
 import "core:fmt"
 import "core:net"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -84,7 +85,7 @@ chatgpt :: proc(instructions, input_json: string, on_delta: session.Emit, data: 
 
 unlocked_request :: proc(instructions, input_json: string, on_delta: session.Emit, data: rawptr) -> (string, string) {
     c := cast(^Call)data
-    c.preference = request_preference(c.host, c.memory)
+    if c.memory do c.preference = request_preference(c.host, true)
     c.cache_key = "" if c.memory || c.host.person_id == "" else fmt.tprintf("conv:%s", c.host.person_id)
     sync.mutex_unlock(&c.host.gate)
     defer sync.mutex_lock(&c.host.gate)
@@ -147,6 +148,8 @@ turn :: proc(c: ^Call, req: Request) -> bool {
         sync.mutex_unlock(&h.gate)
         return event(c, "error", "Invalid message or no pending reply.")
     }
+    c.preference = request_preference(h, false)
+    use_agy := strings.has_prefix(c.preference.model, AGY_PREFIX)
     h.replying = true
     parts: json.Array
     if h.person_id != "" {
@@ -160,6 +163,11 @@ turn :: proc(c: ^Call, req: Request) -> bool {
             sync.mutex_unlock(&h.gate)
             return event(c, "error", attachment_error, i64(count))
         }
+    }
+    if use_agy && len(parts) > 0 {
+        h.replying = false
+        sync.mutex_unlock(&h.gate)
+        return event(c, "error", AGY_ATTACHMENT_ERROR, i64(count))
     }
     if req.op == "send" {
         if db.conversation_add_message("user", strings.clone_to_cstring(text, context.temp_allocator)) <= 0 {
@@ -175,10 +183,13 @@ turn :: proc(c: ^Call, req: Request) -> bool {
     sync.mutex_unlock(&h.gate)
     event(c, "saved", "", i64(count))
     sync.mutex_lock(&h.gate)
-    snapshot := retrieve(h, text)
-    err := "Unable to prepare the reply."
-    if snapshot != "" {
-        err = session.reply(text, snapshot, unlocked_request, visible_delta, c, parts)
+    err: string
+    if use_agy {
+        err = turn_agy(c, text, count)
+    } else {
+        snapshot := retrieve(h, text)
+        err = "Unable to prepare the reply."
+        if snapshot != "" do err = session.reply(text, snapshot, unlocked_request, visible_delta, c, parts)
     }
     h.replying = false
     total := db.conversation_message_count()
@@ -188,6 +199,33 @@ turn :: proc(c: ^Call, req: Request) -> bool {
     queue_backup(h)
     if c.final_delta != "" do event(c, "delta", c.final_delta)
     return event(c, "done", "", i64(total))
+}
+
+// The DB gate is held by the caller and released while ACP is running.
+turn_agy :: proc(c: ^Call, text: string, count: i32) -> string {
+    h := c.host
+    sync.mutex_unlock(&h.gate)
+    c.streaming = true
+    answer, session_id, err: string
+    when #config(CONVERSATION_OFFLINE_TEST, false) {
+        answer = strings.clone("Antigravity のオフライン返信。")
+        visible_delta(answer, c)
+    } else {
+        answer, session_id, err = agy_reply(c, text, count)
+    }
+    c.streaming = false
+    sync.mutex_lock(&h.gate)
+    if err != "" do return err
+    defer delete(answer)
+    if db.conversation_add_message("assistant", strings.clone_to_cstring(answer, context.temp_allocator)) <= 0 {
+        return string(db.conversation_error())
+    }
+    if path := agy_session_path(h); path != "" && session_id != "" && (!os.exists(path) || safe_file(path)) {
+        record := Agy_Saved_Session{session_id, c.preference.model, db.conversation_message_count()}
+        bytes, encode_error := json.marshal(record, allocator=context.temp_allocator)
+        if encode_error == nil do _ = write_atomic(path, bytes, secret=true, replace=true)
+    }
+    return ""
 }
 
 process_memory :: proc(h: ^Host) {

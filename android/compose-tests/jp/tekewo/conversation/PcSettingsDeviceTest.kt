@@ -93,6 +93,23 @@ class PcSettingsDeviceTest {
                     compose.onAllNodes(hasText("会話用Effort") and hasText("xhigh")).fetchSemanticsNodes().isNotEmpty()
                 }
                 compose.onNodeWithText("会話用Effort").performScrollTo().assertIsDisplayed()
+
+                val agy = PcSettings.Selection("agy:test-low", "", false)
+                val agyLabel = original.model(agy.model()).label()
+                tap("記憶整理用モデル")
+                compose.onNodeWithText(agyLabel).assertDoesNotExist()
+                tap(mainLabel)
+                choose("会話用モデル", agyLabel)
+                compose.onNodeWithText("会話用Effort").assertDoesNotExist()
+                compose.onNodeWithText("会話用Fast").assertDoesNotExist()
+                tap("PC に保存")
+                waitFor("PC に保存しました")
+                assertEquals(agy, client.settings().reply())
+                assertEquals(updatedMemory, client.settings().memory())
+                choose("会話用モデル", mainLabel)
+                tap("PC に保存")
+                waitFor("PC に保存しました")
+                assertEquals(main, client.settings().reply().model())
             }
         }
     }

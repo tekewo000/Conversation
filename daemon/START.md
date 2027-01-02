@@ -52,6 +52,12 @@ GitHub と連携済みの人物だけに必要です。既存の非公開リポ�
 
 ## 保存先と制限
 
-PC の既定の保存先は `%LOCALAPPDATA%\Conversation\Daemon` です。鍵と認証情報は Windows のユーザーアカウントに紐づきます。Windows の再インストールやユーザーの削除に備え、元の復元キーとバックアップを残してください。会話は PC の暗号化 DB に保存され、返信と記憶整理の推論には ChatGPT の利用枠を使います。
+PC の既定の保存先は `%LOCALAPPDATA%\Conversation\Daemon` です。鍵と認証情報は Windows のユーザーアカウントに紐づきます。Windows の再インストールやユーザーの削除に備え、元の復元キーとバックアップを残してください。会話は PC の暗号化 DB に保存されます。記憶整理と既定の返信には ChatGPT の利用枠を使います。
 
 PC 接続中の画像生成、人物名・アイコンの編集、自発メッセージ、過去の会話の手動再整理は未対応です。PC 移行前の端末内モードでは引き続き利用できます。
+
+## Antigravity で返信する
+
+PC 0.12.4 以降と Android 0.12.3 以降で利用できます。PC に Google Antigravity CLI をインストールし、PC のターミナルで `agy acp --login` を実行します。PC のモデル設定で「再読み込み」を押すか、Android の「管理 → 設定 → PC 接続 → PC のモデルと応答」で「PC から再読み込み」を押し、会話用モデルの Antigravity の候補を選んで保存します。推論強度は各モデル候補の名前に表示されます。
+
+Antigravity はテキスト返信に使います。Antigravity で送信した発言は、その人物の Antigravity セッション内で引き継がれます。Conversation の過去ログや人物設定は Antigravity に送信しません。返信は Conversation の履歴にも保存します。記憶整理、添付付きの会話、人物設定を使う会話には ChatGPT を選択してください。
